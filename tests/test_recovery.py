@@ -202,8 +202,8 @@ class Recovery(unittest.TestCase):
         info = self.cli('doctor','--runtime','runtime','--samples',folder)
         self.assertEqual(info['samples'],14)
         self.assertFalse(info['checkpoint_verified'] or info['template_verified'])
-        self.assertIn('还需 1 张',''.join(info['issues']))
-        self.assertGreaterEqual(len(info['issues']),3)
+        self.assertNotIn('还需 1 张',''.join(info['issues']))
+        self.assertGreaterEqual(len(info['issues']),2)
         failed = self.cli('expand','--runtime','runtime','--samples',folder,'--preview','湖',
                           '--out','preview.gz',code=2)
         self.assertIn('diagnostics',failed)

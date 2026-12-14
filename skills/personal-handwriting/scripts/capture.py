@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from photo_ops import (cluster_row_components, is_cjk, label_connected_components_8,
                        normalize_illumination_to_rgba)
+from profiles import valid_key
 import sheets
 from typeset import decode
 
@@ -75,9 +76,10 @@ def _labels(plan):
         raise ValueError("请提供 1 到 256 个字。")
     if "boxes" in plan:
         if not all(isinstance(b, dict) and set(b) == {"char", "box"}
-                   and isinstance(b["char"], str) and len(b["char"]) == 1 for b in fields):
-            raise ValueError("每个字框需要单个字符 char 和坐标 box。")
-        return "".join(b["char"] for b in fields)
+                   and valid_key(b["char"]) for b in fields):
+            raise ValueError("每个框需要坐标 box，char 可填单个字符或最多 32 个字符的英文单词。")
+        # A box is one training sample even when the label contains several letters.
+        return tuple(b["char"] for b in fields)
     if not all(isinstance(row, str) and row for row in fields):
         raise ValueError("每行需要非空字符串。")
     return "".join(fields)
@@ -88,7 +90,7 @@ def _read_plan(spec):
     chars = _labels(plan)
     if len(chars) > MAX_COUNT or max(Counter(chars).values()) > 64:
         raise ValueError("每批最多 256 字，同一字符最多 64 个样本。")
-    if any(not c.isprintable() or c.isspace() or unicodedata.category(c).startswith("M")
+    if any(not c.isprintable() or c.isspace() or unicodedata.category(c[0]).startswith("M")
            for c in chars):
         raise ValueError("标签只能包含可见的单字，逐行原文请省去空格。")
     return plan
@@ -313,6 +315,11 @@ def _rows(image, plan):
 
 
 def _metrics(char, mask):
+    if len(char) > 1:
+        baseline = 60 if any(c.isupper() or c in "bdfhklt'" for c in char) else 44
+        height = baseline + (14 if any(c in "gjpqy" for c in char) else 0)
+        width = min(800, max(6, round(height*mask.width/mask.height)))
+        return [width, height, baseline, width+8]
     if is_cjk(char):
         factor = min(77 / mask.width, 84 / mask.height)
         width, height = max(1, round(mask.width*factor)), max(1, round(mask.height*factor))
@@ -340,7 +347,8 @@ def _fit(mask, side, padded=False):
 
 def _record(char, mask):
     stream = BytesIO()
-    _fit(mask, 180).save(stream, "PNG")
+    side = 180 if len(char) == 1 else min(480, round(180*max(mask.size)/mask.height))
+    _fit(mask, side).save(stream, "PNG")
     record = {"png": base64.b64encode(stream.getvalue()).decode("ascii"),
               "metrics": _metrics(char, mask)}
     decode(record)
@@ -349,13 +357,23 @@ def _record(char, mask):
 
 def _review(pairs, out):
     w, h = REVIEW_CELL
-    cols = min(8, len(pairs))
+    font = sheets.load_ui_font(16)
+    words = [label for label, _ in pairs if len(label) > 1]
+    if words:
+        w = max(280, 16+max(round(font.getlength("256  " + label)) for label in words))
+    cols = min(4 if words else 8, len(pairs))
     canvas = Image.new("RGB", (cols*w, ((len(pairs)+cols-1)//cols)*h), "white")
-    draw, font = ImageDraw.Draw(canvas), sheets.load_ui_font(16)
+    draw = ImageDraw.Draw(canvas)
     for i, (char, mask) in enumerate(pairs):
         x, y = i % cols*w, i // cols*h
-        draw.text((x+5, y+4), f"{i+1}  {char}  U+{ord(char):04X}", fill="#384757", font=font)
-        canvas.paste(_fit(mask, 106, padded=True), (x+16, y+32))
+        label = f"{i+1}  {char}" if len(char)>1 else f"{i+1}  {char}  U+{ord(char):04X}"
+        draw.text((x+5, y+4), label, fill="#384757", font=font)
+        if len(char) > 1:
+            ratio = min((w-20)/mask.width, 106/mask.height)
+            tile = ImageOps.invert(_fit(mask, round(max(mask.size)*ratio)))
+            canvas.paste(tile, (x+(w-tile.width)//2, y+32+(106-tile.height)//2))
+        else:
+            canvas.paste(_fit(mask, 106, padded=True), (x+(w-110)//2, y+32))
     canvas.save(out / "review.png")
 
 
@@ -374,7 +392,7 @@ def capture(photo: Path, spec: Path, out: Path) -> dict:
         glyphs.setdefault(char, []).append(_record(char, mask))
     out.mkdir(parents=True, exist_ok=False)
     (out / "samples").mkdir()
-    samples = [(c, m) for c, m in pairs if is_cjk(c)]
+    samples = [(c, m) for c, m in pairs if len(c)==1 and is_cjk(c)]
     for i, (c, mask) in enumerate(samples):
         sample = _fit(mask, 54, padded=True)
         ImageOps.expand(sample, border=5, fill=255).save(out / "samples" / f"{i+1:03}-{ord(c):04X}.png")

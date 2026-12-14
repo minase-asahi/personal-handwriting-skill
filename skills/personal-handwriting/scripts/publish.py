@@ -19,7 +19,7 @@ ALLOWED = re.compile(
     r"|scripts/[a-zA-Z_][a-zA-Z0-9_]*\.py"
     r"|scripts/sdt_core/(?:(?:__init__|model|encoder|gmm|transformer)\.py|LICENSE)"
     r"|references/[a-zA-Z0-9_-]+\.(?:md|txt)"
-    r"|profile/(?:manifest\.json|ink\.json|(?:mixed|sdt)\.json\.gz)"
+    r"|profile/(?:manifest\.json|ink\.json|(?:mixed|sdt|pressure|words)\.json\.gz)"
 )
 REQUIRED = {"SKILL.md", "profile/manifest.json"}
 DIRECTORIES = {

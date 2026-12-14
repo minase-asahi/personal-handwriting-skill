@@ -1,19 +1,18 @@
 """One complete build from one or more reviewed captures, optionally to a new private repo."""
 from argparse import Namespace
-from itertools import chain, zip_longest
 from pathlib import Path
 import re
 import tempfile
+from PIL import Image
 
 import generate_sdt
 import profiles
 import release
 import render
 import resources
-import sheets
 import typeset
+from runtime import MAX_REFERENCES, reference_warnings, usable_han
 
-EXTRA = '山川湖海日月星辰春风夏雨松竹梅兰东西南北秋水长天落霞清晨夜色远近'
 PROOF = '窗外的风停了，山间还有薄雾。\n合上书，明天再写一页。'
 
 
@@ -29,25 +28,62 @@ def _candidates(folder, labels):
         yield char, path
 
 
-def samples(captures, *, balanced=False):
-    """In project mode take turns across pages. Always retain every reviewed ink file."""
+def _selection(captures):
+    """Take one usable new Hanzi per page and pass, retaining all verified ink files."""
     inks = [profiles.ordinary(profiles.ordinary(d, True) / 'ink.json') for d in captures]
-    pages = [_candidates(ink.parent, set(profiles.checked(typeset.load(ink)))) for ink in inks]
-    candidates = chain.from_iterable(zip_longest(*pages) if balanced else pages)
+    labels = [set(profiles.checked(typeset.load(ink))) for ink in inks]
+    pages = [_candidates(ink.parent, keys) for ink,keys in zip(inks,labels,strict=True)]
     result = {}
-    for candidate in candidates:
-        if candidate is None:
-            continue
-        char, path = candidate
-        if char in result or len(result) >= 64:
-            continue
-        profiles.ordinary(path)
-        try:
-            generate_sdt.read_sample(path)
-        except ValueError:
-            continue
-        result[char] = path
-    return inks, result
+    while pages and len(result) < MAX_REFERENCES:
+        active = []
+        for page in pages:
+            for char, path in page:
+                if char in result or not usable_han(char):
+                    continue
+                profiles.ordinary(path)
+                try:
+                    generate_sdt.read_sample(path)
+                except (ValueError, OSError, Image.DecompressionBombError):
+                    continue
+                result[char] = path
+                active.append(page)
+                break
+            if len(result) >= MAX_REFERENCES:
+                break
+        pages = active
+    return inks, result, sample_counts(set().union(*labels),len(result))
+
+
+def samples(captures, *, balanced=True):
+    """Both workflows now use balanced selection. Keep the legacy keyword for callers."""
+    return _selection(captures)[:2]
+
+
+def sample_counts(keys, selected):
+    han = sum(len(k)==1 and ('\u3400' <= k <= '\u9fff' or '\U00020000' <= k <= '\U000323af') for k in keys)
+    digits = sum(len(k)==1 and k in '0123456789' for k in keys)
+    letters = sum(len(k)==1 and k.isascii() and k.isalpha() for k in keys)
+    words = sum(len(k)>1 for k in keys)
+    return dict(han=han, digits=digits, letters=letters, words=words,
+                symbols=len(keys)-han-digits-letters-words,
+                selected_han=selected, reference_limit=MAX_REFERENCES)
+
+
+def _partial(args, inks, counts):
+    profile = args.out / 'profile'
+    profiles.build(profile, inks=inks)
+    bank = profiles.read(profile)
+    text = ' '.join(sorted(bank.direct)[:12])
+    proof = render.write(bank,text,args.out/'proof',style='note')
+    report = dict(profile=str(profile.resolve()), summary=bank.summary(), references=0,
+                  sample_counts=counts, warnings=reference_warnings(0), proof=proof, proof_text=text,
+                  generation=dict(skipped=True,characters=0,references=0))
+    if getattr(args,'project',None):
+        from workspace import report_pages
+        report['pages'] = report_pages(args, {}, report['summary'], counts)
+    if args.create_private:
+        report['error'] = '已保存局部字库，未部署。请先补充可用汉字样本。'
+    return report
 
 
 def onboard(args):
@@ -55,12 +91,9 @@ def onboard(args):
         raise FileExistsError
     if not 1 <= args.batch <= 32:
         raise ValueError('batch 应在 1 至 32 之间。')
-    inks, refs = samples(args.capture, balanced=bool(getattr(args, 'project', None)))
-    if len(refs) < 15:
-        need = 15 - len(refs)
-        extra = ''.join(c for c in EXTRA if c not in refs)[:need]
-        return {'error': f'还需 {need} 个不同的清晰汉字。', 'references': len(refs),
-                'suggested': extra, **sheets.write_sheets(extra, args.out / 'extra')}
+    inks, refs, counts = _selection(args.capture)
+    if not refs:
+        return _partial(args, inks, counts)
 
     runtime = args.runtime or resources.cache_root()
     model = resources.fetch(runtime)
@@ -75,22 +108,36 @@ def onboard(args):
         traces = root / 'sdt.json.gz'
         result = generate_sdt.generate(Namespace(runtime=runtime, samples=folder, out=traces,
                                                 device=args.device, batch=args.batch, preview=None))
-        if result['characters'] != 6763 or result['preview']:
+        if result['characters'] != 6763 or result['preview'] or result['references'] != len(refs):
             raise ValueError('模型没有生成完整字表，未部署。')
-        profiles.build(profile, inks=inks, trajectories=traces)
+        if args.mode == 'model':
+            from adapt import train
+            source = root / 'training'
+            profiles.build(source, inks=inks, trajectories=traces)
+            fitted, training = train(profiles.read(source), refs, result['device'])
+            profiles.save(fitted, profile)
+        else:
+            training = {'skipped': True}
+            profiles.build(profile, inks=inks, trajectories=traces)
 
     bank = profiles.read(profile)
-    if not bank.summary()['complete'] or not bank.direct:
+    if not bank.summary()['complete'] or (args.mode == 'ink' and not bank.direct):
         raise ValueError('字库复查失败，未部署。')
+    if args.mode == 'model' and (bank.direct or len(bank.pressure) != len(bank.generated)):
+        raise ValueError('模型字库包含原图或笔宽数据不完整，未部署。')
     text = PROOF
     if not any(bank.source(c) == 'sdt' for c in text):
         text += '\n' + ''.join(c for c in sorted(bank.generated) if c not in bank.direct)[:8]
+    if args.mode == 'model':
+        text += '\nNotes 2026, A + B = 3.'
     proof = render.write(bank, text, args.out / 'proof', style='note')
     report = {'profile': str(profile.resolve()), 'summary': bank.summary(), 'references': len(refs),
+              'mode': args.mode, 'training': training,
+              'sample_counts': counts, 'warnings': reference_warnings(len(refs)),
               'resources': model, 'generation': result, 'proof': proof, 'proof_text': text}
     if getattr(args, 'project', None):
         from workspace import report_pages
-        report['pages'] = report_pages(args, refs, report['summary'])
+        report['pages'] = report_pages(args, refs, report['summary'], counts)
     if args.create_private:
         repo = args.create_private
         try:

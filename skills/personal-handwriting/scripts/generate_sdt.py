@@ -11,7 +11,8 @@ import sys
 import numpy as np
 from PIL import Image, ImageOps
 from sdt import decode
-from runtime import CHECKPOINT_SHA, TILES_SHA, CONTENT_SHA, verified_bytes
+from runtime import (CHECKPOINT_SHA, TILES_SHA, CONTENT_SHA, MAX_REFERENCES, verified_bytes,
+                     reference_warnings, sample_label)
 
 COUNT = 6763
 
@@ -70,7 +71,7 @@ def hairline(gray):
     return 1. - cur[1:-1,1:-1].astype("float32")
 
 
-def read_sample(path):
+def read_gray(path):
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 8_000_000:
         raise ValueError("Use regular, cropped PNG samples")
     with Image.open(path,formats=["PNG"]) as image:
@@ -85,17 +86,38 @@ def read_sample(path):
     pixels = np.asarray(gray, dtype="float32") / 255
     if not 8 <= np.count_nonzero(pixels < .56) <= 2200:
         raise ValueError("Blank or overfilled sample: " + path.name)
-    thin = hairline(pixels)
+    return pixels
+
+
+def read_sample(path):
+    thin = hairline(read_gray(path))
     if np.count_nonzero(thin < .5) < 2:
         raise ValueError("Unusable sample: " + path.name)
     return thin
 
 
+def usable_samples(folder):
+    if not folder.is_dir() or folder.is_symlink():
+        raise ValueError("请指定普通汉字样本目录。")
+    selected = {}
+    for path in sorted(p for p in folder.iterdir() if p.suffix.lower() == ".png"):
+        label = sample_label(path)
+        if not label or label in selected:
+            continue
+        try:
+            selected[label] = read_sample(path)
+        except (ValueError, OSError, Image.DecompressionBombError):
+            continue
+        if len(selected) == MAX_REFERENCES:
+            break
+    return selected
+
+
 def references(folder):
-    files = sorted(p for p in folder.iterdir() if p.suffix.lower() == ".png")
-    if not 15 <= len(files) <= 64:
-        raise ValueError("Select 15–64 clean PNGs, one Chinese character per file")
-    return (np.stack([read_sample(f) for f in files]) * .88 + .12).astype("float32")
+    selected = usable_samples(folder)
+    if not selected:
+        raise ValueError("需要清晰的单字 PNG，请使用汉字或 Unicode 码位作为文件名。")
+    return (np.stack(tuple(selected.values())) * .88 + .12).astype("float32")
 
 
 def encode(seq):
@@ -198,6 +220,7 @@ def generate(args):
     with args.out.open("xb") as stream:
         stream.write(data)
     return {"characters":len(records),"device":predict.device,"preview":args.preview is not None,
+            "references":len(refs), "warnings":reference_warnings(len(refs)),
             "sha256":hashlib.sha256(data).hexdigest()}
 
 

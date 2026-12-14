@@ -1,5 +1,32 @@
 """Offline, dependency-free checks for the optional model environment."""
 import hashlib
+import re
+
+MAX_REFERENCES = 300
+
+
+def usable_han(char):
+    return len(char) == 1 and '一' <= char <= '鿿' and bool(char.encode('gb2312', errors='ignore'))
+
+
+def sample_label(path):
+    """Resolve a labeled crop, never count arbitrary filenames as different Hanzi."""
+    stem = path.stem
+    if usable_han(stem):
+        return stem
+    match = re.fullmatch(r'(?:[0-9]{3}-|U\+?)?([0-9A-F]{4,6})(?:_[0-9]+)?', stem, re.I)
+    if not match or int(match[1],16) > 0x10ffff:
+        return None
+    char = chr(int(match[1],16))
+    return char if usable_han(char) else None
+
+
+def reference_warnings(count):
+    if not count:
+        return ['没有可用的 GB2312 汉字参考图，已跳过模型扩字。']
+    if count < 15:
+        return [f'只有 {count} 个可用汉字，笔迹风格可能不稳定。可补充不同结构的清晰汉字。']
+    return []
 
 CHECKPOINT_SHA = "e23ae03af8099c9fa09bc4f1b80dad3f3457cc73e651e4f6e23ff6aa1e41aa89"
 TILES_SHA = "732ea25af939d424ef147a7597c59ade8001158ee13c6a145fe4fdd2241c5fdc"
@@ -34,10 +61,14 @@ def diagnose(runtime, samples, packages):
         count = sum(p.suffix.lower() == '.png' and not p.is_symlink() and p.is_file()
                     for p in samples.iterdir()) if samples.is_dir() else 0
         report['samples'] = count
-        if count < 15:
-            issues.append(f'已找到 {count} 张单字 PNG，还需 {15-count} 张清晰的汉字样本。')
-        elif count > 64:
-            issues.append('请从样本中选出 15 至 64 张清晰的单字 PNG。')
+        verified = None if count else 0
+        if count and packages.get('PIL') and packages.get('numpy'):
+            from generate_sdt import usable_samples
+            verified = len(usable_samples(samples))
+        report.update(references=verified, reference_limit=MAX_REFERENCES,
+                      warnings=reference_warnings(verified) if verified is not None else [])
+        if verified == 0:
+            issues.append('需要至少一张可用的汉字单字 PNG，请用汉字或 Unicode 码位命名。')
     if runtime:
         folder = runtime / 'model'
         template = 'templates.npz' if (folder/'templates.npz').exists() else 'Chinese_content.pkl'

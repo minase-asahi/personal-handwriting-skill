@@ -169,7 +169,8 @@ class DownloadTests(unittest.TestCase):
 
     def test_backend_choice(self):
         with patch.object(sys,'platform','win32'):
-            self.assertEqual(bootstrap.backend('auto',(13,0)),'cu128')
+            self.assertEqual(bootstrap.backend('auto',(13,0)),'cu130')
+            self.assertEqual(bootstrap.backend('auto',(12,8)),'cu126')
             self.assertEqual(bootstrap.backend('auto',(12,6)),'cu126')
             self.assertEqual(bootstrap.backend('auto',None),'cpu')
             self.assertEqual(bootstrap.backend('cpu',(12,8)),'cpu')
@@ -213,14 +214,48 @@ class BuildTests(unittest.TestCase):
 
     def build(self,*args):
         argv = ['onboard','--out',str(self.out),*map(str,args)]
-        return handwriting.execute(handwriting.parser().parse_args(argv))
+        args = handwriting.parser().parse_args(argv)
+        args.mode = 'ink'
+        return handwriting.execute(args)
 
-    def test_shortage_is_based_on_distinct_valid_samples(self):
+    def test_default_model_keeps_only_fitted_outputs(self):
+        def simulate(bank, refs, device):
+            self.assertEqual(device, 'synthetic')
+            self.assertEqual(set(refs), {'山'})
+            self.assertEqual(set(bank.direct), set('山a2'))
+            pressure = {c: [[[100, 120, 15], [800, 850, 18]]] for c in bank.generated}
+            return profiles.Bank({}, bank.generated, profiles.standard(), pressure), {'fitted': True}
+        cap = self.photo('山a2')
+        args = handwriting.parser().parse_args(['onboard','--out',str(self.out),'--capture',str(cap)])
+        with patch('adapt.train', side_effect=simulate):
+            report = handwriting.execute(args)
+        self.assertEqual(report['training'], {'fitted':True})
+        self.assertEqual(report['summary']['direct'], 0)
+        self.assertEqual(report['summary']['pressure'], 6763)
+        self.assertFalse((self.out/'profile'/'ink.json').exists())
+        self.assertTrue(Path(report['proof']['files'][0]).is_file())
+
+    def test_small_set_uses_distinct_valid_samples(self):
         d = self.photo('山川湖海日月星辰春风夏雨松竹山山')
         info = self.build('--capture',d)
         self.assertEqual(info['references'],14)
-        self.assertEqual(len(info['suggested']),1)
-        self.assertTrue(Path(info['sheets'][0]).exists())
+        self.assertTrue(info['warnings'])
+        self.assertTrue(info['summary']['complete'])
+        self.assertEqual(info['generation']['references'],14)
+        self.assertEqual(info['sample_counts']['selected_han'],14)
+        self.fetch.assert_called_once()
+        self.api.assert_not_called()
+
+    def test_partial_alphabet_without_han_never_downloads_or_deploys(self):
+        info = self.build('--capture', self.photo('aB1+'), '--create-private','owner/new')
+        self.assertEqual(info['references'],0)
+        self.assertEqual(info['sample_counts']['digits'],1)
+        self.assertEqual(info['sample_counts']['letters'],2)
+        self.assertEqual(info['sample_counts']['symbols'],1)
+        self.assertFalse(info['summary']['complete'])
+        self.assertTrue(info['generation']['skipped'])
+        self.assertTrue(Path(info['proof']['files'][0]).is_file())
+        self.assertIn('error',info)
         self.fetch.assert_not_called()
         self.api.assert_not_called()
 
@@ -242,6 +277,7 @@ class BuildTests(unittest.TestCase):
         self.assertTrue(command('--skip', '3', '--reason', 'unrelated')['ready'])
         local = self.root / 'local' / 'handwriting'
         args = handwriting.parser().parse_args(['onboard', '--project', str(self.root)])
+        args.mode = 'ink'
         for run in ('001', '002'):
             info = handwriting.execute(args)
             self.assertEqual(info['summary']['direct'], 16)
@@ -250,6 +286,7 @@ class BuildTests(unittest.TestCase):
             self.assertEqual([p['references'] for p in report['pages']], [8, 8, 0])
             self.assertEqual(report['pages'][2]['reason'], 'unrelated')
             self.assertEqual(report['summary'], info['summary'])
+            self.assertEqual(report['sample_counts']['selected_han'],16)
             self.assertNotIn('third.jpg', json.dumps(report))
             self.assertTrue(Path(info['proof']['files'][0]).is_file())
         self.assertEqual(self.fetch.call_args.args, (local / 'runtime',))
@@ -331,6 +368,24 @@ class BuildTests(unittest.TestCase):
 @unittest.skipUnless(all(importlib.util.find_spec(m) for m in ('torch','torchvision','einops')),
                      'Requires the separate inference environment')
 class DecoderTest(unittest.TestCase):
+    def test_reference_chunking_preserves_order_and_bounds(self):
+        import torch
+        from sdt_fast import _encode, decoder
+        from sdt_core.model import SDT_Generator
+        torch.set_num_threads(min(3,torch.get_num_threads()))
+        torch.manual_seed(12)
+        model = SDT_Generator().eval()
+        style = torch.rand(1,300,1,64,64)
+        with torch.inference_mode():
+            for n in (1,33,300):
+                block = style[:,:n]
+                expected = model.encode_style(block)
+                actual = _encode(model,block)
+                torch.testing.assert_close(actual,expected,atol=1e-4,rtol=1e-4)
+            for bad in (style[:,:0],torch.cat((style,style[:,:1]),dim=1)):
+                with self.assertRaises(ValueError):
+                    decoder(model,bad)
+
     def test_incremental_decode_matches_reference_through_first_stop(self):
         import torch
         from sdt_fast import decoder

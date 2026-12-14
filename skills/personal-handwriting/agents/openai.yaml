@@ -1,4 +1,4 @@
 interface:
   display_name: "个人笔迹"
   short_description: "从照片建立个人字库，安全部署到私有仓库，按原文生成手写图片"
-  default_prompt: "用 $personal-handwriting 从我的笔迹照片自动切字、下载校验模型和模板，优先用显卡扩齐 6763 字并试写。已有字库时直接用它出图。"
+  default_prompt: "用 $personal-handwriting 从我的笔迹照片自动切字、下载校验模型和模板，最多用 300 个不同汉字训练笔画模型，不要求补满。数字、英文和符号单独处理。优先用显卡扩齐 6763 字并试写混排。已有字库时直接用它出图。"

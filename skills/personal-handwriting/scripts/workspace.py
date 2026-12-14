@@ -216,7 +216,7 @@ def prepare(args):
                                          runtime=local / 'runtime', pages=pages)))
 
 
-def report_pages(args, refs, summary):
+def report_pages(args, refs, summary, sample_counts=None):
     """Keep the run audit local, separate from the deployable profile."""
     counts = Counter(p.parent.parent for p in refs.values())
 
@@ -227,5 +227,5 @@ def report_pages(args, refs, summary):
               'references': count(i, p), 'reason': p.get('reason') if p['status'] == 'skipped' else None}
              for i, p in enumerate(args.pages, 1)]
     with (args.out / 'report.json').open('x', encoding='utf8') as stream:
-        json.dump({'summary': summary, 'pages': pages}, stream, indent=2)
+        json.dump({'summary': summary, 'pages': pages, 'sample_counts':sample_counts}, stream, indent=2)
     return pages

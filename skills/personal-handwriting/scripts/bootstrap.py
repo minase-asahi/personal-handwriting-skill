@@ -10,7 +10,7 @@ import venv
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent / 'requirements.txt'
-TORCH = ['torch==2.10.0', 'torchvision==0.25.0']
+TORCH = ['torch==2.13.0', 'torchvision==0.28.0']
 PROBE = """import importlib.metadata as metadata,sys
 for pin in sys.argv[1:]:
     name, version = pin.split('==')
@@ -22,6 +22,19 @@ ACCELERATOR = """
 import torch,torchvision,einops
 if {gpu}:
     torch.ones(1,device='cuda').add_(1).cpu()
+"""
+SAMPLE_PROBE = """
+import json,sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+paths = [Path(p) for p in json.loads(sys.stdin.buffer.read())]
+if sys.argv[2] == 'onboard':
+    from onboard import samples
+    count = len(samples(paths)[1])
+else:
+    from generate_sdt import usable_samples
+    count = len(usable_samples(paths[0]))
+print(count)
 """
 
 
@@ -40,8 +53,8 @@ def driver():
 
 def backend(device, version):
     if device != 'cpu' and version and sys.platform in ('linux', 'win32'):
-        if version >= (12, 8):
-            return 'cu128'
+        if version >= (13, 0):
+            return 'cu130'
         if version >= (12, 6):
             return 'cu126'
     if device == 'cuda':
@@ -81,7 +94,8 @@ def environment(model, device):
     if not gpu and ready(sys.executable, pins, model, False):
         return Path(sys.executable)
     root = Path.home() / '.personal-handwriting'
-    folder = root / f"py{sys.version_info.major}{sys.version_info.minor}-{kind}"
+    suffix = '-torch213' if model else ''
+    folder = root / f"py{sys.version_info.major}{sys.version_info.minor}-{kind}{suffix}"
     for path in (root, folder):
         path.mkdir(exist_ok=True, mode=0o700)
         if path.is_symlink() or (hasattr(path, 'is_junction') and path.is_junction()):
@@ -102,21 +116,29 @@ def environment(model, device):
     return python
 
 
+def has_references(python, args):
+    """Use the base environment to check actual ink before obtaining PyTorch."""
+    paths = args.capture if args.action == 'onboard' else [args.samples]
+    check = subprocess.run([str(python), '-I', '-B', '-c', SAMPLE_PROBE, str(HERE), args.action],
+                           input=json.dumps(list(map(str,paths))).encode(), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=180)
+    if check.returncode or not check.stdout.strip().isdigit():
+        raise ValueError('样本预检失败，请检查采集记录、PNG 和目录权限。')
+    return int(check.stdout) > 0
+
+
 def main(argv):
     from handwriting import parser
     args = parser().parse_args(argv)
     if args.action in ('fetch', 'prepare'):
         python = Path(sys.executable)
     else:
-        model = args.action in ('onboard', 'expand')
         if args.action == 'onboard':
             from workspace import prepare
             args = prepare(args)
-            # Avoid a multi-GB GPU install just to request a few more samples.
-            labels = {p.stem.partition('-')[2] for d in args.capture
-                      for p in (d/'samples').glob('*.png')}
-            model = len(labels) >= 15
-        python = environment(model, getattr(args, 'device', 'auto') if model else 'cpu')
+        python = environment(False, 'cpu')
+        if args.action in ('onboard','expand') and has_references(python,args):
+            python = environment(True, args.device)
     return subprocess.call([str(python), '-E', '-s', '-B', str(HERE/'handwriting.py'), *argv])
 
 

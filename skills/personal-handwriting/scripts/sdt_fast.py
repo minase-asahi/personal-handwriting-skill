@@ -5,6 +5,7 @@ shared by the whole batch. Only the masked prefix can affect the next pen point.
 """
 import torch
 from torch.nn import functional as F
+from runtime import MAX_REFERENCES
 
 
 def _heads(x, heads):
@@ -47,13 +48,23 @@ def _pen(pred):
     return torch.cat((xy.squeeze(-1), state), dim=1)
 
 
+def _encode(model, style):
+    # Each tile is independent in eval mode. Restore (spatial token, reference)
+    # order so chunking only limits peak encoder memory, never the evidence.
+    chunks = [model.encode_style(group) for group in style.split(32, dim=1)]
+    sizes = [group.size(1) for group in style.split(32, dim=1)]
+    return tuple(torch.cat([part.unflatten(0, (-1, n)) for part, n in zip(parts, sizes, strict=True)],
+                           dim=1).flatten(0,1) for parts in zip(*chunks, strict=True))
+
+
 @torch.inference_mode()
 def decoder(model, style):
-    if model.training or len(style) != 1:
-        raise ValueError("需要评估模式和单一书写者。")
+    if (model.training or style.ndim != 5 or len(style) != 1 or not 1 <= style.size(1) <= MAX_REFERENCES
+            or style.shape[2:] != (1,64,64)):
+        raise ValueError("请使用评估模式和单一书写者的 1 至 300 张参考字图。")
     layers = []
     for block, features in zip((model.wri_decoder, model.gly_decoder),
-                               model.encode_style(style), strict=True):
+                               _encode(model, style), strict=True):
         layers.append((block.norm, [(layer, _memory(layer, features)) for layer in block.layers]))
 
     @torch.inference_mode()

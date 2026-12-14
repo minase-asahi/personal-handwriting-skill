@@ -1,5 +1,5 @@
 """Immutable, portable handwriting profiles. Only validated glyphs enter a profile."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 import base64
 import gzip
@@ -10,15 +10,19 @@ from pathlib import Path
 import re
 import stat
 import unicodedata
+import zlib
 
 from PIL import Image
+import latin_layout
 import mixed
+import pressure as pressure_paths
 import sdt
 import typeset
 
 
-FILES = ('ink.json', 'sdt.json.gz', 'mixed.json.gz')
+FILES = ('ink.json', 'sdt.json.gz', 'mixed.json.gz', 'pressure.json.gz', 'words.json.gz')
 MAX_BYTES = 16 * 1024 * 1024
+WORD_LIMIT = 3 * 1024 * 1024
 BASE_SHA = '8c3b2abdf7f63bd87edd6dd82fd0a0390e892189a2a223a0ec32a609c3c18636'
 
 
@@ -88,19 +92,55 @@ def standard():
     return checked(mixed.mixed_glyphs())
 
 
+def _words(data):
+    if (not isinstance(data, dict) or len(data) > 1024
+            or not all(valid_key(k) and len(k) > 1 for k in data)):
+        raise ValueError('词形表应仅包含短英文单词。')
+    return checked(data)
+
+
+def _compressed(data, limit):
+    encoded = encode(data)
+    if len(encoded) > limit:
+        raise ValueError('模型字形数据过大。')
+    return gzip.compress(encoded, mtime=0)
+
+
+def _unpack(data, limit):
+    # Decode the exact bytes verified by the manifest, not a second filesystem read.
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data), mode='rb') as stream:
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError('模型字形数据过大。')
+        return json.loads(raw)
+    except (EOFError, gzip.BadGzipFile, zlib.error, RecursionError) as exc:
+        raise ValueError('模型字形数据损坏。') from exc
+
+
 @dataclass(frozen=True)
 class Bank:
     direct: dict
     generated: dict
     extra: dict
+    pressure: dict = field(default_factory=dict)
+    words: dict = field(default_factory=dict)
 
     @property
     def generic(self):
         return standard()
 
+    @property
+    def word_layout(self):
+        return bool(self.words or (self.pressure and self.extra))
+
     def source(self, token):
         if token in self.direct or mixed._narrow(token) in self.direct:
             return 'direct'
+        if token in self.words:
+            return 'word_model'
+        if self.word_layout and latin_layout.eligible(token):
+            return 'letter_model'
         if token in self.generated:
             return 'sdt'
         narrow = mixed._narrow(token)
@@ -109,9 +149,17 @@ class Bank:
         return 'generic' if narrow in self.generic else 'missing'
 
     def marks(self, sequence):
+        @lru_cache(maxsize=None)
         def options(key):
             provenance = self.source(key)
+            if provenance == 'word_model':
+                return tuple(typeset.decode(entry) for entry in self.words[key])
+            if provenance == 'letter_model':
+                letters = {ch:options(ch) for ch in dict.fromkeys(key)}
+                return tuple(latin_layout.compose(key, letters, i) for i in range(2))
             if provenance == 'sdt':
+                if key in self.pressure:
+                    return (pressure_paths.PressureMark(self.pressure[key]),)
                 return (sdt.ModelMark(self.generated[key]),)
             if provenance == 'missing':
                 raise ValueError('缺字 ' + key)
@@ -122,7 +170,11 @@ class Bank:
 
     def summary(self):
         keys = {k for k in self.direct if len(k) == 1}
-        return {'direct': len(keys), 'words': len(self.direct) - len(keys),
+        # Keep old summaries byte-compatible with existing version 1 manifests.
+        radii = {'pressure': len(self.pressure)} if self.pressure else {}
+        english = ({'model_words': len(self.words), 'word_variants': sum(map(len,self.words.values()))}
+                   if self.words else {})
+        return {**radii, **english, 'direct': len(keys), 'words': len(self.direct) - len(keys),
                 'variants': sum(map(len, self.direct.values())), 'sdt': len(self.generated),
                 'generic': len(self.generic), 'supplement': len(self.extra),
                 'characters': len(keys | self.generated.keys() | self.extra.keys() | self.generic.keys()),
@@ -130,6 +182,12 @@ class Bank:
 
     def payloads(self):
         content = {}
+        pressure_paths.validate(self.pressure, self.generated)
+        _words(self.words)
+        if self.pressure:
+            content['pressure.json.gz'] = _compressed(self.pressure, MAX_BYTES)
+        if self.words:
+            content['words.json.gz'] = _compressed(self.words, WORD_LIMIT)
         if self.direct:
             content['ink.json'] = encode({'version': 1, 'glyphs': self.direct})
         if self.generated:
@@ -175,7 +233,12 @@ def read(folder):
     direct = checked(typeset.load(folder/FILES[0])) if FILES[0] in names else {}
     generated = sdt.load(folder/FILES[1], partial=True) if FILES[1] in names else {}
     extra = checked(mixed.mixed_glyphs(folder/FILES[2])) if FILES[2] in names else {}
-    bank = Bank(direct, generated, extra)
+    pressure = (pressure_paths.validate(_unpack(raw[FILES[3]], MAX_BYTES), generated)
+                if FILES[3] in raw else {})
+    words = _words(_unpack(raw[FILES[4]], WORD_LIMIT)) if FILES[4] in raw else {}
+    if (FILES[3] in raw and not pressure) or (FILES[4] in raw and not words):
+        raise ValueError('模型字形表不能为空。')
+    bank = Bank(direct, generated, extra, pressure, words)
     if not (direct or generated) or encode(manifest(bank, raw)) != encode(doc):
         raise ValueError('字库清单与内容不一致。')
     return bank
@@ -218,4 +281,6 @@ def build(out, *, inks=(), extend=None, legacy=None, trajectories=None, omit='',
     if any(c not in direct or c not in generated for c in omit):
         raise ValueError('仅可排除已有 SDT 替代的亲笔汉字。')
     selected = {k:v for k,v in direct.items() if k not in omit}
-    return save(Bank(selected, generated, old.extra), out)
+    # Replacement trajectories supersede pressure attached to the previous paths.
+    retained = {k:v for k,v in old.pressure.items() if k not in paths}
+    return save(Bank(selected, generated, old.extra, retained, old.words), out)

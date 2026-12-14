@@ -6,6 +6,7 @@ import unicodedata
 from PIL import Image, ImageOps
 
 import ingest
+import latin_layout
 import typeset
 
 
@@ -20,7 +21,11 @@ def read_text(path):
 
 
 def audit(bank, text):
-    tokens = typeset.tokens(text, bank.direct)
+    vocabulary = bank.direct
+    if getattr(bank, 'word_layout', False):
+        novel = {t for t in typeset.WORD.findall(text) if latin_layout.eligible(t)}
+        vocabulary = bank.direct.keys() | bank.words.keys() | novel
+    tokens = typeset.tokens(text, vocabulary)
     visible = [t for t in tokens if not t.isspace()]
     source = {t:bank.source(t) for t in dict.fromkeys(visible)}
     missing = ''.join(t for t in source if source[t] == 'missing')
@@ -32,7 +37,8 @@ def check(bank, text, grid=None, *, personal=False, automatic=False):
     tokens, info = audit(bank, text)
     blocked = info['missing']
     if personal:
-        gaps = ''.join(t for t in dict.fromkeys(tokens)
+        # A model word does not replace component letters on a personal collection grid.
+        gaps = ''.join(t for t in dict.fromkeys(typeset.tokens(text, bank.direct))
                        if not t.isspace() and bank.source(t) != 'direct')
         info['missing'] = gaps
     # Only the Han subset of GB 2312 is supported by SDT. Other characters
@@ -78,7 +84,9 @@ def write(bank, text, out, *, style='auto', paper='plain', ink='black', seed=7, 
     if report['missing']:
         raise ValueError('缺字，请先补写 ' + report['missing'][:120])
     marks = bank.marks(tokens)
-    rows = tuple(typeset.break_rows(typeset.assemble(tokens, marks, seed)))
+    assembled = typeset.assemble(tokens, marks, seed)
+    items = latin_layout.spacing(tuple(assembled)) if getattr(bank, 'word_layout', False) else assembled
+    rows = tuple(typeset.break_rows(items))
     if not rows or len(rows) > 50 * typeset.ROWS:
         raise ValueError('请提供非空正文，一次最多排版 50 页。')
     if style == 'auto':

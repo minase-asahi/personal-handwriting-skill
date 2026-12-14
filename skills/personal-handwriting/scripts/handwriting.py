@@ -124,6 +124,8 @@ def parser():
         action.add_argument('--' + name, type=int, metavar='PAGE')
     project.add_argument('--reason', choices=REASONS)
     full = command('onboard')
+    full.add_argument('--mode', choices=('model','ink'), default='model',
+                      help='默认训练并导出模型字形。ink 保留亲笔优先的兼容流程。')
     full.add_argument('--project', type=Path, help='从项目清单自动获取全部已核对的采集目录')
     full.add_argument('--out', type=Path)
     full.add_argument('--capture', type=Path, action='append',

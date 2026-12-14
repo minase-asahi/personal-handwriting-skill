@@ -1,6 +1,8 @@
 # 用 SDT 扩充汉字
 
-适用于用户只写了一部分汉字，希望用同一批参考字生成更多汉字的情况。脚本使用预训练权重做推理，不训练个人模型。只处理 GB 2312 的 6763 个汉字。英文、数字、符号与亲笔字走 Skill 的采集和排版流程。已持有成品字库时，直接用字库出图即可。
+完整建库使用 `onboard`。先冻结 SDT 模型，分批编码所选汉字并扩至 6763 字。再以这些汉字的真实笔迹为目标，训练一个校正笔画位置与粗细的小模型。数字、大小写字母、符号与英文整词分别计数，用另一组小模型学习。未采集的字符只能估计风格。没有相应训练样本时使用通用混排字符。单独运行 `expand` 只执行 SDT 推理。
+
+默认导出笔画、可变笔宽、混排字形及可用的英文整词。无须分发照片、训练权重或原始采集文件。保留旧式亲笔优先流程可用 `onboard --mode ink`，它跳过适配训练并保留通过核对的字形。成品库可以在 CPU 上离线出图。
 
 ## 完整建库的默认入口
 
@@ -10,9 +12,9 @@
 python -B scripts/bootstrap.py onboard --project PROJECT
 ```
 
-- 项目模式按页轮流检查候选单字，跳过重复和不可用样本，最多选 64 字。并非每页都能入选。运行目录 NEW 位于 `PROJECT/local/handwriting/runs/编号`，核对统计在 NEW/report.json。
-- 续做手动采集可改用 `onboard --capture CAP1 --capture CAP2 --out NEW`，每个 CAP 对应一份已核对的采集目录，可只给一份。自动选取 15 至 64 个不同的可用汉字作为参考，保留采集中的其他亲笔字形。优先安排清晰、多样的参考样本。结果位于 NEW/profile 和 NEW/proof。需要新建本人私库且已有明确授权时追加 `--create-private OWNER/REPO`。
-- 入口优先复用匹配的解释器，否则使用用户目录下的独立虚拟环境。依赖为 requirements.txt、einops 0.8.1、torch 2.10.0 与 torchvision 0.25.0。Linux 和 Windows 检查 nvidia-smi 报告的 CUDA 版本，按 12.8 或 12.6 选择 [PyTorch 官方安装源](https://pytorch.org/get-started/previous-versions/)，并实测 CUDA。无兼容驱动默认使用 CPU，macOS 采用 PyPI 构建。可指定 `--device cuda` 要求使用显卡，或 `--device cpu`。显存紧张时自动减小推理批次。
+- 项目模式按页轮流检查候选单字，跳过重复和不可用样本，最多选 300 个不同的可用汉字。只有 1 至 14 个时会提示样本偏少，仍继续执行。没有可用汉字时只生成本地局部字库和预览。并非每页都能入选。运行目录 NEW 位于 `PROJECT/local/handwriting/runs/编号`，核对统计在 NEW/report.json。
+- 续做手动采集可改用 `onboard --capture CAP1 --capture CAP2 --out NEW`，每个 CAP 对应一份已核对的采集目录，可只给一份。同样按页轮流选择，合格数量不足 300 时使用全部合格的不同汉字。原始采集留在本地。优先安排清晰、多样的参考样本。结果位于 NEW/profile 和 NEW/proof。需要新建本人私库且已有明确授权时追加 `--create-private OWNER/REPO`。
+- 入口优先复用匹配的解释器，否则使用用户目录下的独立虚拟环境。依赖为 requirements.txt、einops 0.8.1、torch 2.13.0 与 torchvision 0.28.0。Linux 和 Windows 检查 nvidia-smi 报告的 CUDA 版本，按 13.0 或 12.6 选择 [PyTorch 官方安装源](https://pytorch.org/get-started/previous-versions/)，并实测 CUDA。无兼容驱动默认使用 CPU，macOS 采用 PyPI 构建。可指定 `--device cuda` 要求使用显卡，或 `--device cpu`。显存紧张时自动减小推理批次。
 - 项目模式缓存位于 `PROJECT/local/handwriting/runtime/model`，手动模式默认缓存位于 `~/.personal-handwriting/runtime/model`。先校验已有文件。缺少的文件优先从 [GitHub Releases · sdt-zh-v1](https://github.com/minase-asahi/personal-handwriting-skill/releases/tag/sdt-zh-v1) 获取。[中文权重](https://github.com/minase-asahi/personal-handwriting-skill/releases/download/sdt-zh-v1/checkpoint-iter199999.pth)为 273,587,031 字节，[参考模板](https://github.com/minase-asahi/personal-handwriting-skill/releases/download/sdt-zh-v1/Chinese_content.pkl)为 27,982,462 字节。依赖另计。两份文件都用脚本内置的 SHA-256 核验。下载公开附件无需 GitHub 登录。
 - 单个附件不可用时，仅对该文件尝试原始来源。权重来自作者的[中文权重目录](https://drive.google.com/drive/folders/164kJ6VbRUBoOgLDnRVj1iyTLju35LErk)。模板来自作者的[数据目录](https://drive.google.com/drive/folders/17Ju2chVwlNvoX7HCKrhJOqySK-Y-hU8K)，程序通过 HTTP Range 读取 ZIP 索引和模板，不拉取完整训练集。`fetch` 和 `onboard` 的资源报告中，`sources` 按文件列出 `cache`、`github` 或 `upstream`。
 - 若下载中断或原始来源限流，保留已核对的采集目录、运行目录和权重的 `.part` 文件。用最新脚本和相同的 `--project` 路径重试，手动模式沿用原 `--runtime`，服务器支持时续传。已完成建库而仅部署失败时，直接重试部署。如果需要离线导入，可从上述 Release 或作者的[百度网盘](https://pan.baidu.com/s/1RNQSRhBAEFPe2kFXsHZfLA?pwd=xu9u)（提取码 xu9u）取得同版文件。使用下方 `prepare` 导入，不要跳过校验或把这些资源提交到个人字库。
@@ -38,7 +40,7 @@ python -B scripts/handwriting.py doctor --runtime local-runtime --samples local-
 
 ## 分步调试和可选小样
 
-从同一书写者同一风格中选取 15 至 64 张清晰的单字 PNG，黑字白底或透明底，一张一个汉字，放到独立文件夹。排除表格线、印刷字、涂改、相邻笔画和页眉。优先选择结构各异的字。已有 64 × 64 灰度字样可直接使用。若试写连成一片，优先检查样本是否过粗、粘连或包含多字。
+从同一书写者同一风格中选取 1 至 300 张不同汉字的清晰单字 PNG，黑字白底或透明底，一张一个汉字，放到独立文件夹。文件名需包含对应汉字或其十六进制码位，如 `山.png`、`5C71.png` 或采集目录中的 `001-5C71.png`。排除表格线、印刷字、涂改、相邻笔画和页眉。优先选择结构各异的字。已有 64 × 64 灰度字样可直接使用。若试写连成一片，优先检查样本是否过粗、粘连或包含多字。
 
 从 Skill 根目录运行，替换示例路径。单独试写时，尽量选没有出现在参考样本中的字。小样不能作为完整字库发布。
 

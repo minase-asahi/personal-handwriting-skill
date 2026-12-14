@@ -75,10 +75,11 @@ class ProjectTests(unittest.TestCase):
         result = self.command('--skip', '2', '--reason', 'unclear')
         self.assertTrue(result['ready'])
         self.assertEqual(result['pages'][1]['reason'], 'unclear')
-        with patch.object(onboard.resources, 'fetch', side_effect=AssertionError):
+        # One usable Han character is enough to proceed to the model stage.
+        with patch.object(onboard.resources, 'fetch', side_effect=ValueError('model stage')) as fetch:
             short = handwriting.execute(args)
-        self.assertEqual(short['references'], 1)
-        self.assertTrue(Path(short['sheets'][0]).is_relative_to(self.local / 'runs' / '001'))
+        fetch.assert_called_once()
+        self.assertIn('model stage',short['error'])
         self.assertIn('error', self.command('--skip', '4', '--reason', 'unclear'))
 
     def test_new_capture_invalidates_approval_and_keeps_previous_review(self):
@@ -182,7 +183,9 @@ class ProjectTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             folders = []
-            for index, chars in enumerate((''.join(chr(0x4e00+i) for i in range(65)), '山川')):
+            han = ''.join(chr(i) for i in range(0x4e00,0xa000)
+                          if chr(i).encode('gb2312',errors='ignore') and chr(i) not in '山川')
+            for index, chars in enumerate((han[:170],han[170:340], '山川')):
                 folder = root / str(index)
                 folders.append(folder)
                 (folder / 'samples').mkdir(parents=True)
@@ -193,6 +196,8 @@ class ProjectTests(unittest.TestCase):
                  patch.object(onboard.profiles, 'checked', return_value={chr(i) for i in range(0x4e00,0xa000)}), \
                  patch.object(onboard.generate_sdt, 'read_sample'):
                 inks, refs = onboard.samples(folders, balanced=True)
-            self.assertEqual(len(inks), 2)
-            self.assertEqual(len(refs), 64)
+                plain = onboard.samples(folders)[1]
+            self.assertEqual(plain, refs)
+            self.assertEqual(len(inks), 3)
+            self.assertEqual(len(refs), 300)
             self.assertTrue({'山','川'} <= refs.keys())

@@ -1,0 +1,97 @@
+"""Synthetic explicit word-box and existing character capture checks."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+from PIL import Image, ImageDraw
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'skills' / 'personal-handwriting' / 'scripts'
+sys.path.insert(0, str(SCRIPTS))
+import capture
+import handwriting
+import profiles
+import typeset
+
+
+class WordCapture(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        image = Image.new('L', (500, 100), 255)
+        for x in range(10, 490, 40):
+            ImageDraw.Draw(image).line([(x, 74), (x+13, 22), (x+25, 74)], fill=0, width=5)
+        self.photo = self.root / 'sample.png'
+        image.save(self.photo)
+
+    @staticmethod
+    def plan(labels):
+        return {'boxes':[{'char':c, 'box':[0, 0, 400, 100]} for c in labels]}
+
+    def read(self, plan):
+        spec = self.root/'plan.json'
+        spec.write_text(json.dumps(plan), encoding='utf-8')
+        return capture._read_plan(spec)
+
+    def test_count_by_box_and_reject_bad_tokens(self):
+        plan = self.plan(['AA']*64 + ["it's"]*64 + ['AB']*64 + ['OK']*64)
+        self.assertEqual(self.read(plan), plan)
+        for labels in (['aa']*65, ['x'*33], [''], ['two words'], ['汉字'], ['a1'], [' '],
+                       ["'a"], ["a'"], ["a''b"], ['éa'], ['a\nb'], ['\u0301'], [42]):
+            with self.subTest(labels=labels), self.assertRaises(ValueError):
+                self.read(self.plan(labels))
+        for kind, value in [('rows',['ab']), ('sheet','ab')]:
+            self.assertEqual(capture._labels({kind:value}), 'ab')
+        with self.assertRaises(ValueError):
+            self.read({'rows':['A'*65]})
+
+    def test_word_and_han_capture(self):
+        plan = self.plan(["can't", '山'])
+        plan['boxes'][1]['box'] = [400,0,500,100]
+        self.read(plan)
+        out = self.root/'capture'
+        info = capture.capture(self.photo, self.root/'plan.json', out)
+        self.assertEqual((info['captured'],info['distinct'],info['samples']), (2,2,1))
+        self.assertEqual([p.name for p in (out/'samples').iterdir()], ['001-5C71.png'])
+        library = profiles.checked(typeset.load(out/'ink.json'))
+        self.assertEqual(typeset.tokens("can't山", library), ["can't", '山'])
+        word = typeset.decode(library["can't"][0])
+        self.assertGreater(word.width,68)
+        self.assertGreater(word.mask.width,180)
+        self.assertGreater(word.advance,word.width)
+        with Image.open(info['review']) as sheet:
+            self.assertGreaterEqual(sheet.width, 500)
+
+    def test_width_and_descenders(self):
+        mask = Image.new('L',(1800,35),255)
+        word = typeset.decode(capture._record('play',mask))
+        self.assertLessEqual(word.width,800)
+        self.assertLessEqual(word.mask.width,500)
+        self.assertGreater(word.height,word.rise)
+        self.assertLessEqual(typeset.decode(capture._record('p',mask)).width,68)
+
+    def test_extreme_ratio_review_is_bounded(self):
+        capture._review([('box',Image.new('L',(2000,1),255))], self.root)
+        with Image.open(self.root/'review.png') as sheet:
+            self.assertEqual(sheet.height,capture.REVIEW_CELL[1])
+
+    def test_workspace_approval_and_no_word_reference(self):
+        def command(*flags):
+            args=handwriting.parser().parse_args(['workspace','--root',str(self.root),*flags])
+            return handwriting.execute(args)
+        spec=Path(command()['pages'][0]['spec'])
+        key='W'*32
+        spec.write_text(json.dumps(self.plan([key])), encoding='utf-8')
+        result=command('--capture','1')
+        self.assertNotIn('error',result)
+        review=Path(result['pages'][0]['review'])
+        self.assertFalse(list((review.parent/'samples').iterdir()))
+        self.assertTrue(command('--approve','1')['ready'])
+        with Image.open(review) as sheet:
+            self.assertGreater(sheet.width, capture.sheets.load_ui_font(16).getlength(key))
+
+
+if __name__=='__main__':
+    unittest.main()

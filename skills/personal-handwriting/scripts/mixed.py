@@ -30,7 +30,7 @@ def mixed_glyphs(path=MIXED_FILE, expand=False):
     ascii_set = string.digits + string.ascii_letters + string.punctuation
     if (not isinstance(glyphs, dict) or not set(ascii_set) <= glyphs.keys()
             or not all(len(c) == 1 and not c.isspace() and not '\u3400' <= c <= '\u9fff'
-                       and isinstance(v, list) and 1 <= len(v) <= 16 for c,v in glyphs.items())):
+                       and isinstance(v, list) and 1 <= len(v) <= 64 for c,v in glyphs.items())):
         raise ValueError('混排字库不完整。')
     wide = {chr(ord(c)+0xfee0):glyphs[c] for c in ascii_set}
     return wide | glyphs if expand else glyphs
