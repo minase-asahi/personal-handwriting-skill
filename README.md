@@ -1,6 +1,6 @@
 # Personal Handwriting · 个人笔迹
 
-**发一段提示词，附上自己的笔迹照片。** 让电脑上的 Agent 识别、切字，下载模型权重和字形模板，优先用显卡生成 6,763 个汉字，最后把可复用的字库和工具一起存进你新建的 GitHub 私有仓库。
+**把自己的笔迹照片放进项目文件夹，再发一段提示词。** 电脑上的 Agent 会识别、切字，下载模型权重和字形模板，优先用显卡生成 6,763 个汉字。你可以把字库留在本机，也可以让 Agent 把工具和字库一起保存到你的 GitHub 私有仓库。
 
 ![落霞与孤鹜齐飞，秋水共长天一色。](docs/images/tengwangge.png)
 
@@ -8,22 +8,44 @@
 
 ## 第一次使用
 
-在能看图、联网、读写文件和运行 Python 的电脑 Agent 里，附上一张或多张同一人、同一风格的笔迹照片，粘贴下面这段话。尽量拍清楚 20 至 40 个不同的汉字，避开签名、证件和个人信息。
+1. **打开一个本地项目文件夹。** 在电脑上新建一个文件夹，例如 `字体测试`，用能看图、联网、读写文件和运行 Python 的 Agent 打开它。
+2. **放入笔迹照片。** 把一张或多张自己手写汉字的照片直接放在这个文件夹里，例如 `字体测试/笔迹.jpg`。也可以直接把照片发到对话里，选一种方式就行。尽量拍清楚 20 至 40 个不同的汉字，保持书写风格一致，避开签名、证件和个人信息。**照片请放在公开代码仓库之外。**
+3. **复制下面的提示词。** 如果只想把字库留在本机，去掉最后一段 GitHub 授权即可。
 
 ```text
-请读取 https://github.com/minase-asahi/personal-handwriting-skill 的 main 分支，按 skills/personal-handwriting/SKILL.md 用我附上的本人笔迹照片完整建库。自动安装所需依赖、下载并校验 SDT 权重和中文模板，识别切字并自行核对，优先用 NVIDIA 显卡扩齐 6763 个汉字，合并亲笔字并试写。我授权你在当前已登录的 GitHub 个人账号下新建私有仓库 my-handwriting，上传这个 Skill 和我的成品字库，不上传原图、正文、模型或凭据，不覆盖同名库。完成后给我样张、覆盖统计、私库链接和下次调用口令。
+请用我的笔迹完整建库。优先使用我在本次对话附上的笔迹照片。没有附件时，只在当前项目文件夹的顶层找我的笔迹照片。找不到照片或无法确定用哪张时，先问我。
+
+请将 https://github.com/minase-asahi/personal-handwriting-skill 的 main 分支下载到单独的子文件夹，按 skills/personal-handwriting/SKILL.md 执行。
+自动安装依赖，识别切字并核对。复用已校验的资源，缺少时优先从本项目的 GitHub Releases 下载 SDT 权重和中文模板并校验。
+优先用 NVIDIA 显卡扩齐 6763 个汉字，合并亲笔字并试写。完成后给我样张、覆盖统计和下次调用口令。
+
+我授权你在当前已登录的 GitHub 个人账号下新建私有仓库 my-handwriting。若同名仓库已存在，先问我新名字，不要覆盖。只上传这个 Skill 和我的成品字库，不上传原图、正文、模型或凭据。核实成功后给我私库链接。
 ```
 
-**下次只要说**「从我的 GitHub 私库 my-handwriting 读取个人笔迹，用我的字写『山高水长，后会有期。』」即可。新设备需要能访问该私库并运行 Python。日常出图无需模型和显卡。
+### 私库是什么？
+
+这个公开仓库提供通用工具。**私库**是你自己 GitHub 账号下的私有仓库，只有你和获得授权的人或应用能访问。它保存工具和你的成品字库。换电脑后，只要 Agent 能访问这个私库并运行 Python，就能用你的字写新内容，无需重新发照片、下载模型或使用显卡。
+
+`my-handwriting` 是示例仓库名。如果已经有正式字库，想单独测试，可以把提示词里的仓库名换成 `my-handwriting-test`。
+
+**下次使用**时，把下面的仓库名换成你实际使用的名字即可。
+
+> 从我的 GitHub 私库 my-handwriting 读取个人笔迹，用我的字写「山高水长，后会有期。」
 
 ### 第一次调用时会发生什么
 
 1. **读取照片。** Agent 自己转写或标框，程序切出单字，Agent 对照核对图排除错误。用户无需写 JSON。至少需要 15 个可用的不同汉字，数量不足时只补差额。
-2. **自动准备模型。** 复用兼容环境，否则在独立环境安装依赖。首次下载约 274 MB 的中文权重，并从作者的压缩包中按需提取约 28 MB 的模板。依赖另计。资源经 SHA-256 校验后缓存，下载中断后权重可续传。上游限额、网络受限时保留进度，见 [资源与恢复](skills/personal-handwriting/references/sdt.md)。
+2. **自动准备模型。** Agent 复用兼容环境，必要时在独立环境安装依赖。首次建库优先从 [GitHub Releases](https://github.com/minase-asahi/personal-handwriting-skill/releases/tag/sdt-zh-v1) 下载约 274 MB 的中文权重和 28 MB 的字形模板，依赖另计。文件通过 SHA-256 校验后缓存。GitHub 下载失败时自动尝试作者的原始下载源。
 3. **生成字库。** [SDT](https://github.com/dailenson/SDT) 用 15 至 64 个单字作风格参考，推理生成 GB 2312 的 6,763 个汉字。优先使用兼容的 CUDA 显卡，没有时可用 CPU，耗时会增加。亲笔版优先，另有 310 个通用混排字符。结果是本工具可读的笔画字库，不需要对每个人微调模型。生成字形可能有误，字表之外仍需补写。
-4. **试写和部署。** Agent 给出 PNG 和覆盖情况。上面的提示词已明确授权新建私库。只上传工具和字库，写入后核对远端文件与提交号。同名库不会被覆盖。若 GitHub 需要登录，完成授权后仅继续部署。只想在设备上使用时，删掉提示词中的建仓和上传要求即可。
+4. **试写和部署。** Agent 给出 PNG 和覆盖情况。保留了提示词中的 GitHub 授权时，Agent 会新建私库，只上传工具和字库，写入后核对远端文件与提交号。同名库不会被覆盖。若 GitHub 需要登录，完成授权后仅继续部署。
 
 需要 Python 3.11 或 3.12。私库写入需要已登录的 GitHub CLI 和创建私库权限。安装、登录或外部写入时，宿主可能要求授权。只支持文字问答的环境无法执行。使用附件时请了解所用 Agent 如何处理数据。私库中的字形可被重复使用，历史提交可能保留这些数据。
+
+### 下载中断或提示配额用尽怎么办？
+
+保留项目文件夹和缓存，在原对话里发下面这句话即可。已核对的字不需要再切，已验证的文件不需要再下载。也可以按[离线导入说明](skills/personal-handwriting/references/sdt.md)手动准备文件。
+
+> 请把最新版 main 下载到新的代码子文件夹，保留原有文件和本地修改。复用上次的切字结果和模型缓存，从下载中断处继续建库。沿用我之前的上传授权范围。
 
 ## 遇到缺字怎么办
 
@@ -75,4 +97,4 @@ python -B skills/personal-handwriting/scripts/bootstrap.py onboard --capture ../
 本项目的原创代码使用 [MIT 许可证](LICENSE)。独立分发的 Skill 也包含许可证。第三方代码保留各自的许可声明，用户提供的笔迹和本地字库不随项目分发。
 
 - 照片处理和补写表复用 [Elizhng/personal-handwriting](https://github.com/Elizhng/personal-handwriting/tree/82317b1908d8f8805d5bbcc7141effc5ae777c90) 的部分代码，附 [MIT 许可](skills/personal-handwriting/references/Elizhng-MIT.txt)。
-- 扩字采用 [dailenson/SDT](https://github.com/dailenson/SDT/tree/ba1da572c5c9947a192672e7de639987b878603f) 的推理模块，附 [SDT 和 PyTorch 许可声明](skills/personal-handwriting/scripts/sdt_core/LICENSE)。模型权重、训练数据和模板均未随仓库分发。
+- 扩字采用 [dailenson/SDT](https://github.com/dailenson/SDT/tree/ba1da572c5c9947a192672e7de639987b878603f) 的推理模块，附 [SDT 和 PyTorch 许可声明](skills/personal-handwriting/scripts/sdt_core/LICENSE)。[中文权重与字形模板](https://github.com/minase-asahi/personal-handwriting-skill/releases/tag/sdt-zh-v1)单独提供，保留上游来源和使用条件。本项目不分发训练样本。

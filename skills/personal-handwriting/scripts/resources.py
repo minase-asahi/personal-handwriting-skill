@@ -1,4 +1,4 @@
-"""Fetch the two pinned SDT resources. No photo, profile or GitHub access."""
+"""Fetch only pinned public SDT resources. No credentials or handwriting required."""
 from hashlib import sha256
 from http.client import HTTPException
 import io
@@ -14,11 +14,13 @@ from zipfile import BadZipFile, ZipFile
 
 from runtime import CHECKPOINT, LIMITS
 
-# Public Chinese checkpoint and CASIA_CHINESE.zip in the SDT authors' Drive.
+# Keep these URLs fixed. Never accept a digest from the server serving the file.
+RELEASE = "https://github.com/minase-asahi/personal-handwriting-skill/releases/download/sdt-zh-v1"
 SOURCE = "https://drive.usercontent.google.com/download?id={}&export=download&confirm=t"
 WEIGHTS = SOURCE.format("1OAjW463bVgreCuDKT_aT8a94Cx-53ZKu")
 ARCHIVE = SOURCE.format("1-1XO8Mluy0Z9DVCpviWUPKfqZsHJ4f7z")
 WEIGHT_SIZE = 273_587_031
+TEMPLATE_SIZE = 27_982_462
 ARCHIVE_SIZE = 6_077_630_871
 TEMPLATE = "Chinese_content.pkl"
 BLOCK = 8 << 20
@@ -122,6 +124,26 @@ def _template():
         raise ValueError("中文模板压缩包无效。") from exc
 
 
+def _get_template():
+    """Prefer the standalone file. The upstream archive is only a fallback."""
+    try:
+        req = Request(f"{RELEASE}/{TEMPLATE}", headers={"Accept-Encoding": "identity"})
+        with urlopen(req, timeout=40) as reply:
+            _binary(reply)
+            if reply.status != 200:
+                raise ValueError("GitHub 模板响应异常。")
+            raw = reply.read(TEMPLATE_SIZE + 1)
+            if len(raw) != TEMPLATE_SIZE or sha256(raw).hexdigest() != LIMITS[TEMPLATE][0]:
+                raise ValueError("GitHub 模板校验失败。")
+            return raw, len(raw), 'github'
+    except (HTTPException, OSError, ValueError) as exc:
+        if isinstance(exc, HTTPError):
+            exc.close()
+        print("SDT: GitHub 模板暂不可用，改从官方压缩包提取。", file=sys.stderr)
+        raw, transferred = _template()
+        return raw, transferred, 'upstream'
+
+
 def _ordinary(path, directory=False):
     info = path.lstat()
     good = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
@@ -144,13 +166,13 @@ def _digest(stream):
     return result.hexdigest()
 
 
-def _stream(part, offset):
+def _stream(part, offset, url):
     # A single request for the weights. Drive counts separate range requests
     # against the same download quota. Resume only after an interrupted transfer.
     headers = {"Accept-Encoding": "identity"}
     if offset:
         headers["Range"] = f"bytes={offset}-"
-    with urlopen(Request(WEIGHTS, headers=headers), timeout=120) as reply:
+    with urlopen(Request(url, headers=headers), timeout=60) as reply:
         _binary(reply)
         if reply.status == 200:
             offset = 0
@@ -176,30 +198,39 @@ def _stream(part, offset):
 def _checkpoint(path):
     part = path.with_suffix(".pth.part")
     received = 0
-    for attempt in range(3):
+    github = f"{RELEASE}/{CHECKPOINT}"
+    # A released file and the upstream checkpoint must be byte-for-byte identical.
+    # Resume across sources only with an exact Content-Range, then verify all bytes.
+    sources = (github, WEIGHTS, github)
+    for attempt, url in enumerate(sources):
         if part.exists() or part.is_symlink():
             _ordinary(part)
         offset = part.stat().st_size if part.exists() else 0
-        if offset == WEIGHT_SIZE:
-            break
         try:
-            received += _stream(part, offset if offset < WEIGHT_SIZE else 0)
-            break
-        except (HTTPException, OSError) as exc:
+            if offset != WEIGHT_SIZE:
+                received += _stream(part, offset if offset < WEIGHT_SIZE else 0, url)
+        except (HTTPException, OSError, ValueError) as exc:
             if isinstance(exc, HTTPError):
                 exc.close()
-            if attempt == 2:
-                raise ValueError("权重下载未完成。保留缓存，重试可续传。") from exc
+            if url == WEIGHTS and isinstance(exc, ValueError):
+                raise
+            if attempt == len(sources) - 1:
+                raise ValueError("GitHub 和官方源均未下载完整权重。保留缓存，重试可续传，也可用 prepare 导入。") from exc
             if part.exists():
                 received += max(0, part.stat().st_size-offset)
-            time.sleep(2**attempt)
-    try:
-        _verify(part, CHECKPOINT)
-    except ValueError:
-        part.unlink(missing_ok=True)
-        raise
-    os.replace(part, path)
-    return received
+            print("SDT: 权重下载中断，切换到" + ("官方源。" if url == github else "GitHub。"), file=sys.stderr)
+            continue
+        try:
+            _verify(part, CHECKPOINT)
+        except ValueError:
+            part.unlink(missing_ok=True)
+            if attempt == 0:
+                print("SDT: 权重校验失败，丢弃临时文件并从官方源重新下载。", file=sys.stderr)
+                continue
+            raise
+        os.replace(part, path)
+        source = 'cache' if offset == WEIGHT_SIZE else ('github' if url == github else 'upstream')
+        return received, source
 
 
 def fetch(root):
@@ -209,16 +240,18 @@ def fetch(root):
         parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         _ordinary(parent, directory=True)
     template = 'templates.npz' if (folder / 'templates.npz').exists() else TEMPLATE
-    report = {'runtime': str(root.resolve()), 'downloaded_bytes': 0, 'cached': [], 'verified': []}
+    report = {'runtime': str(root.resolve()), 'downloaded_bytes': 0, 'cached': [], 'verified': [], 'sources': {}}
     for name in (template, CHECKPOINT):
         path = folder / name
         if path.exists() or path.is_symlink():
             _verify(path, name)
             report['cached'].append(name)
+            source = 'cache'
         elif name == CHECKPOINT:
-            report['downloaded_bytes'] += _checkpoint(path)
+            transferred, source = _checkpoint(path)
+            report['downloaded_bytes'] += transferred
         else:
-            data, transferred = _template()
+            data, transferred, source = _get_template()
             report['downloaded_bytes'] += transferred
             with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
                 temp = Path(stream.name)
@@ -233,5 +266,6 @@ def fetch(root):
                 os.replace(temp, path)
             finally:
                 temp.unlink(missing_ok=True)
+        report['sources'][name] = source
         report['verified'].append(name)
     return report

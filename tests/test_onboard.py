@@ -47,6 +47,7 @@ class DownloadTests(unittest.TestCase):
             z.writestr('nested/ignored-data.bin', b'X' * 500000)
         self.archive = bio.getvalue()
         self.enterContext(patch.object(res, 'WEIGHT_SIZE', len(self.weights)))
+        self.enterContext(patch.object(res, 'TEMPLATE_SIZE', len(self.content)))
         self.enterContext(patch.object(res, 'ARCHIVE_SIZE', len(self.archive)))
         self.enterContext(patch.dict(runtime.LIMITS,
                           {name:(sha256(data).hexdigest(), 1000) for name, data in
@@ -54,6 +55,8 @@ class DownloadTests(unittest.TestCase):
         self.enterContext(patch.object(res.time, 'sleep'))
         self.folder = self.root/'model'
         self.part = self.folder/(runtime.CHECKPOINT+'.part')
+        self.github_weights = f"{res.RELEASE}/{runtime.CHECKPOINT}"
+        self.github_template = f"{res.RELEASE}/{res.TEMPLATE}"
         self.calls = []
 
     def get(self, request, timeout):
@@ -62,8 +65,10 @@ class DownloadTests(unittest.TestCase):
         if request.full_url == res.ARCHIVE:
             data = self.archive
             self.assertIsNotNone(span)
+        elif request.full_url == self.github_template:
+            data = self.content
         else:
-            self.assertEqual(request.full_url, res.WEIGHTS)
+            self.assertIn(request.full_url, (self.github_weights, res.WEIGHTS))
             data = self.weights
         if span is None:
             return Response(data)
@@ -78,7 +83,9 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual((self.folder/res.TEMPLATE).read_bytes(),self.content)
         self.assertEqual((self.folder/runtime.CHECKPOINT).read_bytes(),self.weights)
         self.assertEqual(len(list(self.folder.iterdir())),2)
-        self.assertEqual(self.calls[-1], (res.WEIGHTS, None))
+        self.assertEqual(self.calls, [(self.github_template, None), (self.github_weights, None)])
+        self.assertEqual(info['sources'], {res.TEMPLATE: 'github', runtime.CHECKPOINT: 'github'})
+        self.assertEqual(info['downloaded_bytes'], len(self.content) + len(self.weights))
         with patch.object(res,'urlopen',side_effect=AssertionError):
             self.assertEqual(res.fetch(self.root)['cached'],info['verified'])
             (self.folder/res.TEMPLATE).write_bytes(b'bad')
@@ -90,7 +97,7 @@ class DownloadTests(unittest.TestCase):
         self.part.write_bytes(self.weights[:4])
         with patch.object(res,'urlopen',self.get):
             res.fetch(self.root)
-            self.assertEqual(self.calls[-1], (res.WEIGHTS, 'bytes=4-'))
+            self.assertEqual(self.calls[-1], (self.github_weights, 'bytes=4-'))
             self.assertFalse(self.part.exists())
             (self.folder/runtime.CHECKPOINT).unlink()
             self.weights = b'x'*len(self.weights)
@@ -102,17 +109,61 @@ class DownloadTests(unittest.TestCase):
     def test_quota_page_preserves_part(self):
         self.folder.mkdir()
         self.part.write_bytes(self.weights[:3])
-        page = Response(b'<title>Google Drive - Quota exceeded</title>', **{'Content-Type':'text/html'})
-        with patch.object(res, 'urlopen', return_value=page):
+        def unavailable(request, timeout):
+            if request.full_url == self.github_weights:
+                raise res.HTTPError(request.full_url, 404, 'unavailable', {}, None)
+            return Response(b'<title>Google Drive - Quota exceeded</title>', **{'Content-Type':'text/html'})
+        with patch.object(res, 'urlopen', unavailable):
             with self.assertRaisesRegex(ValueError, '配额'):
                 res._checkpoint(self.folder/runtime.CHECKPOINT)
         self.assertEqual(self.part.read_bytes(),self.weights[:3])
+
+    def test_release_missing_uses_verified_originals(self):
+        def original(request, timeout):
+            if request.full_url.startswith(res.RELEASE):
+                raise res.HTTPError(request.full_url, 404, 'not published', {}, None)
+            return self.get(request, timeout)
+        with patch.object(res, 'urlopen', original):
+            info = res.fetch(self.root)
+        self.assertEqual(info['sources'], {res.TEMPLATE:'upstream', runtime.CHECKPOINT:'upstream'})
+        self.assertIn((res.WEIGHTS, None), self.calls)
+        self.assertLess(info['downloaded_bytes'], len(self.archive))
+
+    def test_interrupted_release_resumes_on_original(self):
+        def interrupted(request, timeout):
+            if request.full_url == self.github_weights:
+                return Response(self.weights[:5], **{'Content-Length':str(len(self.weights))})
+            return self.get(request, timeout)
+        with patch.object(res,'urlopen', interrupted):
+            info = res.fetch(self.root)
+        self.assertEqual(info['sources'][res.TEMPLATE], 'github')
+        self.assertEqual(self.calls[-1], (res.WEIGHTS, 'bytes=5-'))
+        self.assertEqual((self.folder/runtime.CHECKPOINT).read_bytes(), self.weights)
+        self.assertFalse(self.part.exists())
+
+    def test_corrupt_release_is_discarded_before_fallback(self):
+        def corrupt(request, timeout):
+            if request.full_url == self.github_weights:
+                return Response(b'X' * len(self.weights))
+            if request.full_url == self.github_template:
+                return Response(b'X' * len(self.content))
+            return self.get(request, timeout)
+        with patch.object(res,'urlopen', corrupt):
+            info = res.fetch(self.root)
+        self.assertEqual(info['sources'], {res.TEMPLATE:'upstream',runtime.CHECKPOINT:'upstream'})
+        self.assertIn((res.WEIGHTS, None), self.calls)
+        self.assertEqual((self.folder/res.TEMPLATE).read_bytes(), self.content)
+        self.assertEqual((self.folder/runtime.CHECKPOINT).read_bytes(), self.weights)
 
     def test_server_ignores_archive_range_no_body_read(self):
         class Whole(Response):
             def read(self,*a):
                 raise AssertionError("must not read the entire training archive")
-        with patch.object(res,'urlopen',side_effect=lambda *a,**k: Whole(b'')):
+        def ignored(request, timeout):
+            if request.full_url == self.github_template:
+                raise OSError('release unavailable')
+            return Whole(b'')
+        with patch.object(res,'urlopen',side_effect=ignored):
             with self.assertRaisesRegex(ValueError, '分段'):
                 res.fetch(self.root)
 
