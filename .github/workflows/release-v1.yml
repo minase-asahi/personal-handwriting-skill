@@ -1,0 +1,79 @@
+name: Publish personal-handwriting v1.0.0
+
+on:
+  push:
+    branches: ['release/v1.0.0']
+
+permissions: {}
+
+concurrency: personal-handwriting-v1.0.0
+
+jobs:
+  release:
+    if: github.repository == 'zixiangshen15-spec/personal-handwriting-skill' && (github.event.created || github.event.before == '06ce4c166f15f2d9025d8a2456f26e92e78c85bd')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      REVISION: '06ce4c166f15f2d9025d8a2456f26e92e78c85bd'
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: '06ce4c166f15f2d9025d8a2456f26e92e78c85bd'
+          persist-credentials: false
+      - name: Rebuild the verified standalone ZIP
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = '1758fc3ec114ea342fa80e8acc3349a4875a7cc9'
+          python3 -I - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZipInfo, ZIP_STORED
+
+          root = Path("skills/personal-handwriting")
+          files = sorted(p for p in root.rglob("*") if p.is_file())
+          assert len(files) == 28 and not any(p.is_symlink() for p in files)
+          with ZipFile("personal-handwriting-v1.0.0.zip", "x") as package:
+              for path in files:
+                  name = path.relative_to(root.parent).as_posix()
+                  entry = ZipInfo(name, (2026, 12, 14, 7, 9, 14))
+                  entry.create_system = 3
+                  entry.external_attr = 0o100644 << 16
+                  package.writestr(entry, path.read_bytes(), compress_type=ZIP_STORED)
+          PY
+          echo 'a4effda81968adf160053d71ac15d4bd3582e586bc0e73929b334e69aa9595e4  personal-handwriting-v1.0.0.zip' > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          cat > notes.md <<'NOTES'
+          从手写照片建立个人字库，把文字、Word 和带文字层的 PDF 排成手写 PNG。
+
+          ## 开始使用
+
+          1. 下载下方的 **personal-handwriting-v1.0.0.zip**，解压后保留完整的 `personal-handwriting` 文件夹。
+          2. 把文件夹交给能看图、读写文件和运行 Python 的代理。建议使用 Python 3.11 或 3.12，依赖见 `requirements.txt`。
+          3. 发一段想写的文字，先生成采样纸。也可以直接提供自己写过的清晰照片。
+
+          > 请用这份工具检查环境，根据我的正文列出需要采集的字。先给我看切字核对图，确认后在本地建库并试写。
+
+          ## 主要功能
+
+          - 核对单字后建库，支持补写、替换、回退和选择本机默认版本。
+          - 缺字时保留原文，生成 PNG 和 PDF 补写表。填完拍照后可以继续采集。
+          - 支持 TXT、Markdown、DOCX 和文字型 PDF，可输出 A4 白纸、横线纸或透明背景的手写 PNG。
+          - 已建字库可离线排版，可选部署到本人 GitHub 私有仓库。
+
+          安装包包含 310 个通用混排字符，不包含个人字库、样本照片、模型权重或字形模板。使用 SDT 扩字需另行准备模型资源和 15 至 64 张单字样本。
+
+          [使用说明](https://github.com/zixiangshen15-spec/personal-handwriting-skill/blob/v1.0.0/README.md) · [模型准备](https://github.com/zixiangshen15-spec/personal-handwriting-skill/blob/v1.0.0/skills/personal-handwriting/references/sdt.md) · [MIT 许可证](https://github.com/zixiangshen15-spec/personal-handwriting-skill/blob/v1.0.0/LICENSE)
+          NOTES
+      - name: Publish verified assets for the first release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          refs="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main refs/tags/v1.0.0)"
+          test "$refs" = "$(printf '%s\trefs/heads/main' "$REVISION")"
+          gh release create v1.0.0 personal-handwriting-v1.0.0.zip SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$REVISION" --latest \
+            --title 'Personal Handwriting v1.0.0 · 个人笔迹' --notes-file notes.md
