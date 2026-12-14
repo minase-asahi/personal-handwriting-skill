@@ -39,3 +39,4 @@ model/
 *.[tT][xX][tT]
 !/skills/personal-handwriting/requirements.txt
 !/skills/personal-handwriting/references/Elizhng-MIT.txt
+*.pth.part

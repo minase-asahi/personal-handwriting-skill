@@ -6,7 +6,7 @@ import profiles
 import publish
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ('capture', 'generate_sdt', 'handwriting', 'ingest', 'mixed', 'photo_ops', 'profiles',
+SCRIPTS = ('bootstrap', 'onboard', 'resources', 'sdt_fast', 'capture', 'generate_sdt', 'handwriting', 'ingest', 'mixed', 'photo_ops', 'profiles',
            'publish', 'release', 'render', 'runtime', 'sdt', 'sheets', 'typeset')
 CORE = ('__init__.py', 'encoder.py', 'gmm.py', 'model.py', 'transformer.py', 'LICENSE')
 PUBLIC = (

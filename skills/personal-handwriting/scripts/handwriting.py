@@ -116,6 +116,15 @@ def parser():
     diag.add_argument('--runtime', type=Path)
     diag.add_argument('--samples', type=Path)
     command('prepare', 'runtime', 'checkpoint', 'template')
+    command('fetch').add_argument('--runtime', type=Path)
+    full = command('onboard', 'out')
+    full.add_argument('--capture', type=Path, action='append', required=True,
+                      help='经核对的 capture 目录，多张照片可重复')
+    full.add_argument('--runtime', type=Path)
+    full.add_argument('--device', choices=('auto','cpu','cuda'), default='auto')
+    full.add_argument('--batch', type=int, default=32)
+    full.add_argument('--create-private', metavar='OWNER/REPO',
+                      help='明确授权后新建本人私库并上传程序和字库，拒绝覆盖')
     use = command('use').add_mutually_exclusive_group(required=True)
     use.add_argument('--profile', type=Path)
     use.add_argument('--clear', action='store_true')
@@ -165,6 +174,9 @@ def run(args):
     import release
     import render
 
+    if args.action == 'onboard':
+        from onboard import onboard
+        return onboard(args)
     if args.action == 'expand':
         from runtime import diagnose
         state = diagnose(args.runtime, args.samples, packages())
@@ -208,6 +220,14 @@ def run(args):
 
 
 def execute(args):
+    if args.action in ('fetch','prepare'):
+        try:
+            if args.action == 'fetch':
+                from resources import cache_root, fetch
+                return fetch(args.runtime or cache_root())
+            return run(args)
+        except (ValueError, OSError, RuntimeError) as exc:
+            return {'error': str(exc)[:320]}
     # Keep --help and environment diagnostics available in a fresh interpreter.
     try:
         from PIL import Image

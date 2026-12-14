@@ -145,21 +145,38 @@ def predictor(root, refs, tiles, device):
         device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cuda" and not torch.cuda.is_available():
         raise ValueError("CUDA unavailable. Use --device cpu or check your PyTorch build")
+    if device == "cpu":
+        torch.set_num_threads(min(4, torch.get_num_threads()))
     weights = verified_bytes(root/"checkpoint-iter199999.pth",CHECKPOINT_SHA,275_000_000)
     state = torch.load(BytesIO(weights),map_location="cpu",weights_only=True)
     torch.manual_seed(7)
     model = SDT_Generator()
     model.load_state_dict(state,strict=True)
+    del state, weights
     model.eval().to(device)
     style = torch.from_numpy(refs[:,None]).unsqueeze(0).to(device)
     hardware = torch.cuda.get_device_name() if device == "cuda" else "CPU"
     print(f"Device: {hardware}; references: {len(refs)}",file=sys.stderr,flush=True)
 
-    def infer(chars, limit):
+    from sdt_fast import decoder
+    run = decoder(model, style)
+
+    def attempt(chars, limit):
         pixels = np.stack([tiles[c] for c in chars]).astype("float32")/255
         batch = torch.from_numpy(pixels[:,None]).to(device)
         with torch.inference_mode():
-            return model.inference(style.repeat(len(chars),1,1,1,1),batch,limit).cpu().numpy()
+            return run(batch, limit).cpu().numpy()
+
+    def infer(chars, limit):
+        try:
+            return attempt(chars, limit)
+        except torch.cuda.OutOfMemoryError:
+            if device != "cuda" or len(chars) < 2:
+                raise
+        torch.cuda.empty_cache()
+        mid = len(chars) // 2
+        return np.concatenate([infer(chars[:mid], limit), infer(chars[mid:], limit)])
+    infer.device = device
     return infer
 
 
@@ -180,7 +197,7 @@ def generate(args):
     args.out.parent.mkdir(parents=True,exist_ok=True)
     with args.out.open("xb") as stream:
         stream.write(data)
-    return {"characters":len(records),"preview":args.preview is not None,
+    return {"characters":len(records),"device":predict.device,"preview":args.preview is not None,
             "sha256":hashlib.sha256(data).hexdigest()}
 
 

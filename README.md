@@ -1,34 +1,36 @@
 # Personal Handwriting · 个人笔迹
 
-把自己的手写照片做成可复用的字库，再将文字、Word 或带文字层的 PDF 排成手写 PNG。建库、补字、出图和可选的 GitHub 私库部署共用一个 [Agent Skill](skills/personal-handwriting/SKILL.md)。
+**发一段提示词，附上自己的笔迹照片。** 让电脑上的 Agent 识别、切字，下载模型权重和字形模板，优先用显卡生成 6,763 个汉字，最后把可复用的字库和工具一起存进你新建的 GitHub 私有仓库。
 
 ![落霞与孤鹜齐飞，秋水共长天一色。](docs/images/tengwangge.png)
 
-*王勃《滕王阁序》节选。公开版从样图中采集了这 14 个汉字，再配上通用标点，排成上面这一行。*
-
-**这个公开仓库只提供工具和 310 个通用混排字符。** 你的笔迹由你提供，建好的字库应留在本地或自己的私有仓库里。
-
-建库或补字完成后，代理会用新字库写一小段话，在当前对话里展示手写样张并附上 PNG。你可以指定试写内容。样张不会提交到仓库。
+*王勃《滕王阁序》节选。图中 14 个汉字来自样图采集，标点使用通用字形。这张图只演示排版。*
 
 ## 第一次使用
 
-把这个仓库的链接和下面这句话发给能查看图片、读写文件和运行 Python 的电脑代理。
+在能看图、联网、读写文件和运行 Python 的电脑 Agent 里，附上一张或多张同一人、同一风格的笔迹照片，粘贴下面这段话。尽量拍清楚 20 至 40 个不同的汉字，避开签名、证件和个人信息。
 
-> 请把仓库里的 `skills/personal-handwriting` 作为一个 Skill 使用。先检查环境和字库。按我给的正文生成一张采样纸，重复的字只写一次。收到我的照片后，先给我看切字核对图，确认后建库并按原文试写。只在本地处理。
+```text
+请读取 https://github.com/minase-asahi/personal-handwriting-skill 的 main 分支，按 skills/personal-handwriting/SKILL.md 用我附上的本人笔迹照片完整建库。自动安装所需依赖、下载并校验 SDT 权重和中文模板，识别切字并自行核对，优先用 NVIDIA 显卡扩齐 6763 个汉字，合并亲笔字并试写。我授权你在当前已登录的 GitHub 个人账号下新建私有仓库 my-handwriting，上传这个 Skill 和我的成品字库，不上传原图、正文、模型或凭据，不覆盖同名库。完成后给我样张、覆盖统计、私库链接和下次调用口令。
+```
 
-也可以下载仓库，将 [personal-handwriting](skills/personal-handwriting/SKILL.md) 所在的整个文件夹放到代理的技能目录。若代理没有自动发现技能，请让它直接读取该目录的 `SKILL.md`。仅能浏览 GitHub 文件的对话环境无法运行出图脚本。
+**下次只要说**「从我的 GitHub 私库 my-handwriting 读取个人笔迹，用我的字写『山高水长，后会有期。』」即可。新设备需要能访问该私库并运行 Python。日常出图无需模型和显卡。
 
-1. **给出想写的文字，或直接发已有笔迹。** 没有字库也能拿到采样纸。用黑笔写，尽量正对纸面拍照，先遮住姓名、证件号和签名。
-2. **核对字形。** 代理对照原图转写或标框，脚本切字并生成 `review.png`。剔除涂改、缺笔和错切的字。只用已采集的字即可试写。
-3. **按需扩字。** 选取 15 至 64 张清晰的单个汉字作为参考，用 [SDT](skills/personal-handwriting/references/sdt.md) 先试写几个未采集的字。确认风格后，可生成 6,763 个 GB 2312 汉字。模型权重和字形模板需另行准备。
-4. **日常出图。** 已建字库可离线渲染，无需 GPU。可以让代理在这台设备上记住你选定的版本。补写或纠错后仍保留旧库。
+### 第一次调用时会发生什么
+
+1. **读取照片。** Agent 自己转写或标框，程序切出单字，Agent 对照核对图排除错误。用户无需写 JSON。至少需要 15 个可用的不同汉字，数量不足时只补差额。
+2. **自动准备模型。** 复用兼容环境，否则在独立环境安装依赖。首次下载约 274 MB 的中文权重，并从作者的压缩包中按需提取约 28 MB 的模板。依赖另计。资源经 SHA-256 校验后缓存，下载中断后权重可续传。上游限额、网络受限时保留进度，见 [资源与恢复](skills/personal-handwriting/references/sdt.md)。
+3. **生成字库。** [SDT](https://github.com/dailenson/SDT) 用 15 至 64 个单字作风格参考，推理生成 GB 2312 的 6,763 个汉字。优先使用兼容的 CUDA 显卡，没有时可用 CPU，耗时会增加。亲笔版优先，另有 310 个通用混排字符。结果是本工具可读的笔画字库，不需要对每个人微调模型。生成字形可能有误，字表之外仍需补写。
+4. **试写和部署。** Agent 给出 PNG 和覆盖情况。上面的提示词已明确授权新建私库。只上传工具和字库，写入后核对远端文件与提交号。同名库不会被覆盖。若 GitHub 需要登录，完成授权后仅继续部署。只想在设备上使用时，删掉提示词中的建仓和上传要求即可。
+
+需要 Python 3.11 或 3.12。私库写入需要已登录的 GitHub CLI 和创建私库权限。安装、登录或外部写入时，宿主可能要求授权。只支持文字问答的环境无法执行。使用附件时请了解所用 Agent 如何处理数据。私库中的字形可被重复使用，历史提交可能保留这些数据。
 
 ## 遇到缺字怎么办
 
 程序按首次出现的顺序列出缺字，自动生成 A4 补写表（PNG 和 PDF）。写完拍照发回，核对后补入新版本，再用原文复查。缺字时整篇暂停，不改原文、不跳字，也不会拿印刷体填空。
 
 - **只缺几个字**，可以直接在白纸上按顺序各写一次，字间多留一点空白。使用打印表时写在空框里，拍照保留四角黑块。
-- **缺很多常用汉字**，有模型和足够样本时可先让代理试写，确认后再扩充。模型字表外的字仍需亲笔补写。例如《滕王阁序》里的「棨、襜、騑」。
+- **缺很多常用汉字**，有足够样本时可让代理自动准备模型并扩充。模型字表外的字仍需亲笔补写。例如《滕王阁序》里的「棨、襜、騑」。
 - **某个字写错了**，告诉代理“把‘秋’的旧写法全部替换成这次的”。普通补样会同时保留新旧写法。
 
 ## 可以怎样说
@@ -47,14 +49,14 @@
 
 ## 本地运行
 
-建议使用 Python 3.11 或 3.12，在独立虚拟环境中从仓库根目录运行。先检查 [依赖清单](skills/personal-handwriting/requirements.txt)。
+以下面向希望检查具体步骤的开发者。普通使用直接复制上面的提示词。首次建库从仓库根目录启动，路径替换为仓库外的私有工作目录。Agent 负责[标注和核对](skills/personal-handwriting/references/workflow.md)，可重复传入多个 `--capture`。
 
 ```sh
-python -m pip install --only-binary=:all: -r skills/personal-handwriting/requirements.txt
-python -B skills/personal-handwriting/scripts/handwriting.py doctor
+python -B skills/personal-handwriting/scripts/bootstrap.py capture --photo ../work/page.jpg --spec ../work/page.json --out ../work/cap1
+python -B skills/personal-handwriting/scripts/bootstrap.py onboard --capture ../work/cap1 --out ../work/v1
 ```
 
-初次检查显示 `profile` 为空是正常的。若 Pillow 未安装，`doctor` 会返回依赖清单路径和错误提示。采集、字库路径、缺字检查和部署命令见 [操作手册](skills/personal-handwriting/references/workflow.md)。SDT 扩字需要额外的 [推理环境和资源](skills/personal-handwriting/references/sdt.md)。
+上述示例生成 `v1/profile` 和 `v1/proof`。只有已授权新建时才给 `onboard` 加上 `--create-private OWNER/my-handwriting`。已生成的字库可以单独 [部署](skills/personal-handwriting/references/workflow.md)，无需重新推理。
 
 ## 隐私与部署
 
@@ -66,7 +68,7 @@ python -B skills/personal-handwriting/scripts/handwriting.py doctor
 
 ## 运行测试
 
-安装上面的依赖后，在仓库根目录运行 `python -B -m unittest discover -s tests -v`。测试使用临时生成的几何笔画和文档，覆盖采集、建库、缺字检查、文档导入、分页、打包与离线部署预演。测试不需要个人笔迹、模型权重或 GitHub 凭据。
+安装 [基础依赖](skills/personal-handwriting/requirements.txt) 后，在仓库根目录运行 `python -B -m unittest discover -s tests -v`。测试使用临时生成的几何笔画和文档，覆盖采集、建库、缺字检查、文档导入、分页、打包与离线部署预演。测试不需要个人笔迹、模型权重或 GitHub 凭据。
 
 ## 复用与许可
 

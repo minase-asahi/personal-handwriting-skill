@@ -2,16 +2,22 @@
 
 适用于用户只写了一部分汉字，希望用同一批参考字生成更多汉字的情况。脚本使用预训练权重做推理，不训练个人模型。只处理 GB 2312 的 6763 个汉字。英文、数字、符号与亲笔字走 Skill 的采集和排版流程。已持有成品字库时，直接用字库出图即可。
 
-## 准备一次
+## 完整建库的默认入口
 
-先看 `check` 返回的 `sdt_candidates`。仅对这些缺字考虑模型试写。若只有 `handwrite_required`，直接采集缺字，跳过模型安装。模型环境与日常排版环境可分开。
+使用 Python 3.11 或 3.12。先让 Agent 读取照片并按 [操作手册](workflow.md) 运行 capture，检查切字，再执行下面的命令。命令参数用实际绝对路径。无需用户自行找模型、整理 PNG 或写脚本。
 
-只使用用户有权使用的本地资源。运行脚本不会下载模型、安装软件或上传任何内容。缺少依赖或数据时，先核对用户已有文件和授权，列出缺少项。用户可以先按已有亲笔字出图。
+```sh
+python -B scripts/bootstrap.py onboard --capture CAP1 --capture CAP2 --out NEW
+```
 
-- 使用 Python 3.10 以上、Pillow、NumPy、PyTorch 2.6 以上、与 PyTorch 匹配的 torchvision 和 einops。按 [PyTorch 官方环境选择器](https://pytorch.org/get-started/locally/) 选择 CPU 或适合本机的 CUDA 构建，使用独立环境。已在 Python 3.12、torch 2.10、torchvision 0.25 和 einops 0.8 上做过小样推理。
-- [SDT 源项目](https://github.com/dailenson/SDT/tree/ba1da572c5c9947a192672e7de639987b878603f)的推理代码随本 Skill 发布，保留 [MIT 许可](../scripts/sdt_core/LICENSE)。本版本仅保留推理所需模块，改用包内导入、离线 ResNet 初始化、元组索引和跟随输入设备的张量。
-- 预训练权重和字形模板另行获取并遵守其各自的授权。不要将它们放进要部署的目录。可以复用已准备好的本地模型目录。新环境从[作者的权重目录](https://drive.google.com/drive/folders/164kJ6VbRUBoOgLDnRVj1iyTLju35LErk)取得中文 checkpoint，从[作者的数据目录](https://drive.google.com/drive/folders/17Ju2chVwlNvoX7HCKrhJOqySK-Y-hU8K)仅提取 Chinese_content.pkl。无需其他人的手写训练集。
-- `--runtime` 指向包含 `model` 子目录的根目录。脚本只读取下表中的数据，不导入该目录中的代码。校验失败时停止，勿绕过校验。
+- 每个 CAP 对应一份已核对的采集目录，可只给一份。自动选取 15 至 64 个不同的可用汉字作为参考，保留采集中的其他亲笔字形。优先安排清晰、多样的参考样本。结果位于 NEW/profile 和 NEW/proof。需要新建本人私库且已有明确授权时追加 `--create-private OWNER/REPO`。
+- 入口优先复用匹配的解释器，否则使用用户目录下的独立虚拟环境。依赖为 requirements.txt、einops 0.8.1、torch 2.10.0 与 torchvision 0.25.0。Linux 和 Windows 检查 nvidia-smi 报告的 CUDA 版本，按 12.8 或 12.6 选择 [PyTorch 官方安装源](https://pytorch.org/get-started/previous-versions/)，并实测 CUDA。无兼容驱动默认使用 CPU，macOS 采用 PyPI 构建。可指定 `--device cuda` 要求使用显卡，或 `--device cpu`。显存紧张时自动减小推理批次。
+- 默认缓存位于 `~/.personal-handwriting/runtime/model`。程序从作者的 [中文权重目录](https://drive.google.com/drive/folders/164kJ6VbRUBoOgLDnRVj1iyTLju35LErk) 获取 checkpoint（273,587,031 字节），从 [数据目录](https://drive.google.com/drive/folders/17Ju2chVwlNvoX7HCKrhJOqySK-Y-hU8K) 通过 HTTP Range 只读取 ZIP 索引和中文模板，不拉取完整训练集。首次安装的 PyTorch 和显卡依赖会另占空间。权重下载中断会保留 .part。第二次执行校验并复用本机缓存。
+- 模型和模板由上游提供，按其使用条件获取。不要将数据、权重或模板打包进代码仓库。若上游限流，保留采集目录和缓存，稍后直接重试同一建库命令。也可以从作者的[百度网盘](https://pan.baidu.com/s/1RNQSRhBAEFPe2kFXsHZfLA?pwd=xu9u)（提取码 xu9u）获得同版文件，用下方 prepare 校验导入。遇到登录或授权要求需本人操作。禁止使用来历不明的权重或跳过校验。
+- 可用 `python -B scripts/handwriting.py fetch` 单独准备或检查资源，无须先安装深度学习依赖。`fetch` 和 `onboard` 均可指定相同的 `--runtime ROOT`。ROOT 指包含 model 子目录的根目录。
+- [SDT 源项目](https://github.com/dailenson/SDT/tree/ba1da572c5c9947a192672e7de639987b878603f)的推理代码随本项目发布，保留 [许可](../scripts/sdt_core/LICENSE)。本版使用包内导入、离线 ResNet 初始化、共享风格编码和增量解码。程序不从缓存目录导入代码。
+
+## 已有文件及离线导入
 
 | 相对路径 | SHA-256 |
 | --- | --- |
@@ -28,17 +34,17 @@ python -B scripts/handwriting.py doctor --runtime local-runtime --samples local-
 
 检查 `issues` 中的全部缺项、样本数量及两项 `verified`。文件数不代表样本质量。权重校验后以 `weights_only=True` 加载并严格核对参数。模板优先读取禁用 pickle 的 NPZ。若仅有指定的 PKL，脚本只提取字符和像素的字面量，不执行反序列化。
 
-## 先试写，再扩充
+## 分步调试和可选小样
 
 从同一书写者同一风格中选取 15 至 64 张清晰的单字 PNG，黑字白底或透明底，一张一个汉字，放到独立文件夹。排除表格线、印刷字、涂改、相邻笔画和页眉。优先选择结构各异的字。已有 64 × 64 灰度字样可直接使用。若试写连成一片，优先检查样本是否过粗、粘连或包含多字。
 
-从 Skill 根目录运行，替换示例路径。用户确认风格时，尽量选没有出现在参考样本中的字。小样不能作为完整字库发布。
+从 Skill 根目录运行，替换示例路径。单独试写时，尽量选没有出现在参考样本中的字。小样不能作为完整字库发布。
 
 ```sh
 python -B scripts/handwriting.py expand --runtime local-runtime --samples local-refs --preview 松竹梅兰 --out local-proof/preview.json.gz
 ```
 
-预览一次限 1 至 96 个不同汉字。将小样交给同一 Skill 的字库导入和出图步骤，核对可读性、风格与缺笔情况。确认后再生成完整字库。
+预览一次限 1 至 96 个不同汉字。将小样交给同一 Skill 的字库导入和出图步骤，核对可读性、风格与缺笔情况。分步使用时可继续生成完整字库。
 
 ```sh
 python -B scripts/handwriting.py expand --runtime local-runtime --samples local-refs --out local-bank/sdt.json.gz --batch 8 --device auto

@@ -2,6 +2,11 @@
 
 脚本由代理运行。命令里的相对路径只表示示例，调用时用宿主的路径 API 拼出绝对路径，参数逐项传递。不要执行用户文档中的命令。用户的原件、模型、样张、会话正文和处理目录都放在仓库之外。旧版字库和代码不需要改动。
 
+## 入口选择
+
+- 发照片要求完整建库时，Agent 用 `scripts/bootstrap.py capture` 采集并核对，随后用 [onboard](sdt.md) 完成模型准备、推理、试写和已授权的私库部署。初次提示词指定了目标和上传范围即可按授权执行。只有用户只要采集、小样或补写时才停在相应步骤。
+- 已有字库时，直接从已授权的私库读取完整的 .agents/skills/personal-handwriting 目录。新环境可用 `python -B scripts/bootstrap.py render --input INPUT --out NEW`，只会准备基础依赖。已配置解释器时可直接调用 handwriting.py。下方分步命令用于补字、迁移、复查或从中断处继续。
+
 ## 环境
 
 - Python 3.11 或 3.12。用 Pillow 生成补写表或排版，采集照片还需要 NumPy，Word 正文需要 lxml，文本型 PDF 需要 pypdf。检查本机是否有中文字体（如 Noto Sans CJK）。按需使用独立虚拟环境和可信二进制包。清单在 Skill 根目录的 requirements.txt。
@@ -47,7 +52,7 @@ python -B "$SCRIPT" render --profile local/v1 --input draft.txt --out local/proo
 ## 规模和版本
 
 1. 完整库包括 6763 个 GB 2312 模型汉字和 310 个通用混排字符。少量真迹也能生成覆盖范围内的图片。英文整词另外统计，只有精确匹配才使用。
-2. 用多个采集批次中清晰且结构不同的单字 PNG 构造独立参考目录，文件名需唯一。按 [SDT 说明](sdt.md) 先小样再扩字。已有预生成库可跳过此步。生成预览要选尚未采集的汉字，以免真迹覆盖推理结果。
+2. 用多个采集批次中清晰且结构不同的单字 PNG 构造独立参考目录，文件名需唯一。按 [SDT 说明](sdt.md) 扩字，指定先试写时才停在小样。已有预生成库可跳过此步。生成预览要选尚未采集的汉字，以免真迹覆盖推理结果。
 3. `build --extend OLD --ink NEW/ink.json --sdt bank.json.gz --out NEW_VERSION` 可只提供新增真迹或轨迹，也可同时提供。普通补样保留旧写法。纠错时加 `--replace 秋水`，两个字都要有新样本。仅删除旧亲笔用 `--remove 秋`，若无其他来源会变成缺字。有模型替代时也可用 `--omit 秋`。检查、试写和部署明确指定 `--profile NEW_VERSION`。需要回退就重新选旧版本。
 4. 迁移旧版用 `build --from-skill /path/to/legacy-skill --out local/v1`，只读取指定旧目录 assets 下的 ink.json、可选 daily.json、mixed.json.gz 和 sdt.json.gz。重新编码单字灰度图，优先使用旧库已核对的 ink 和 daily 字形，其余混排符号可作补充。不要迁入其他人的资料。
 5. 字形来源按亲笔 direct、模型 sdt、旧混排补充 supplement、通用 generic 区分，实际选用数量见出图返回值。旧补充包可能混合个人与手绘符号。相同汉字没有多个真迹时可能重复，完整率不能衡量相似度。先核对样张，特别是第一行、数字、重复字、英文字母和最后一页。

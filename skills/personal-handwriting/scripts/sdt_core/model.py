@@ -59,7 +59,7 @@ class SDT_Generator(nn.Module):
                 nn.init.xavier_uniform_(p)
 
     # style_imgs: [B, N, C, H, W]
-    def inference(self, style_imgs, char_img, max_len):
+    def encode_style(self, style_imgs):
         batch_size, num_imgs, in_planes, h, w = style_imgs.shape
         # [B, N, C, H, W] -> [B*N, C, H, W]
         style_imgs = style_imgs.view(-1, in_planes, h, w)
@@ -75,6 +75,11 @@ class SDT_Generator(nn.Module):
         memory_glyph = rearrange(
             memory_glyph, 't (b n) c -> (t n) b c', b=batch_size)  # [4*N, B, C]
 
+        return memory_writer, memory_glyph
+
+    def inference(self, style_imgs, char_img, max_len):
+        batch_size = style_imgs.size(0)
+        memory_writer, memory_glyph = self.encode_style(style_imgs)
         char_emb = self.content_encoder(char_img)
         char_emb = torch.mean(char_emb, 0) #[N, 256]
         src_tensor = torch.zeros(max_len + 1, batch_size, 512).to(char_emb)

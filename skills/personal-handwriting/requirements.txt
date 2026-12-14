@@ -1,5 +1,5 @@
 # Validated render, capture and document environment: Python 3.11 or 3.12.
-# SDT is optional. See references/sdt.md.
+# bootstrap.py installs the SDT stack only for onboard and expand.
 Pillow==13.0.0
 numpy==2.4.6
 lxml==6.2.1
