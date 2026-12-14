@@ -1,5 +1,6 @@
 """One complete build from one or more reviewed captures, optionally to a new private repo."""
 from argparse import Namespace
+from itertools import chain, zip_longest
 from pathlib import Path
 import re
 import tempfile
@@ -16,31 +17,36 @@ EXTRA = '山川湖海日月星辰春风夏雨松竹梅兰东西南北秋水长�
 PROOF = '窗外的风停了，山间还有薄雾。\n合上书，明天再写一页。'
 
 
-def samples(captures):
-    """Use distinct, usable Han references, preserve all variants for direct ink."""
+def _candidates(folder, labels):
+    directory = profiles.ordinary(folder / 'samples', True)
+    for path in sorted(directory.glob('*.png')):
+        match = re.fullmatch(r'[0-9]{3}-([0-9A-F]{4,6})\.png', path.name)
+        if not match or int(match[1], 16) > 0x10ffff:
+            raise ValueError('请使用 capture 返回的原始采集目录。')
+        char = chr(int(match[1], 16))
+        if char not in labels:
+            raise ValueError('参考图与采集记录不匹配。')
+        yield char, path
+
+
+def samples(captures, *, balanced=False):
+    """In project mode take turns across pages. Always retain every reviewed ink file."""
+    inks = [profiles.ordinary(profiles.ordinary(d, True) / 'ink.json') for d in captures]
+    pages = [_candidates(ink.parent, set(profiles.checked(typeset.load(ink)))) for ink in inks]
+    candidates = chain.from_iterable(zip_longest(*pages) if balanced else pages)
     result = {}
-    inks = []
-    for folder in captures:
-        profiles.ordinary(folder, True)
-        ink = profiles.ordinary(folder / 'ink.json')
-        labels = profiles.checked(typeset.load(ink))
-        inks.append(ink)
-        directory = profiles.ordinary(folder / 'samples', True)
-        for path in sorted(directory.glob('*.png')):
-            match = re.fullmatch(r'[0-9]{3}-([0-9A-F]{4,6})\.png', path.name)
-            if not match or int(match[1], 16) > 0x10ffff:
-                raise ValueError('请使用 capture 返回的原始采集目录。')
-            char = chr(int(match[1], 16))
-            if char not in labels:
-                raise ValueError('参考图与采集记录不匹配。')
-            if char in result or len(result) >= 64:
-                continue
-            profiles.ordinary(path)
-            try:
-                generate_sdt.read_sample(path)
-            except ValueError:
-                continue
-            result[char] = path
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        char, path = candidate
+        if char in result or len(result) >= 64:
+            continue
+        profiles.ordinary(path)
+        try:
+            generate_sdt.read_sample(path)
+        except ValueError:
+            continue
+        result[char] = path
     return inks, result
 
 
@@ -49,7 +55,7 @@ def onboard(args):
         raise FileExistsError
     if not 1 <= args.batch <= 32:
         raise ValueError('batch 应在 1 至 32 之间。')
-    inks, refs = samples(args.capture)
+    inks, refs = samples(args.capture, balanced=bool(getattr(args, 'project', None)))
     if len(refs) < 15:
         need = 15 - len(refs)
         extra = ''.join(c for c in EXTRA if c not in refs)[:need]
@@ -82,6 +88,9 @@ def onboard(args):
     proof = render.write(bank, text, args.out / 'proof', style='note')
     report = {'profile': str(profile.resolve()), 'summary': bank.summary(), 'references': len(refs),
               'resources': model, 'generation': result, 'proof': proof, 'proof_text': text}
+    if getattr(args, 'project', None):
+        from workspace import report_pages
+        report['pages'] = report_pages(args, refs, report['summary'])
     if args.create_private:
         repo = args.create_private
         try:

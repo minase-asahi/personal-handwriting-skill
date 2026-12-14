@@ -4,18 +4,19 @@
 
 ## 完整建库的默认入口
 
-使用 Python 3.11 或 3.12。先让 Agent 读取照片并按 [操作手册](workflow.md) 运行 capture，检查切字，再执行下面的命令。命令参数用实际绝对路径。无需用户自行找模型、整理 PNG 或写脚本。
+使用 Python 3.11 或 3.12。先让 Agent 读取照片并按 [操作手册](workflow.md) 运行 workspace，核对所有照片，再执行下面的命令。命令参数用实际绝对路径。无需用户自行找模型、整理 PNG 或写脚本。
 
 ```sh
-python -B scripts/bootstrap.py onboard --capture CAP1 --capture CAP2 --out NEW
+python -B scripts/bootstrap.py onboard --project PROJECT
 ```
 
-- 每个 CAP 对应一份已核对的采集目录，可只给一份。自动选取 15 至 64 个不同的可用汉字作为参考，保留采集中的其他亲笔字形。优先安排清晰、多样的参考样本。结果位于 NEW/profile 和 NEW/proof。需要新建本人私库且已有明确授权时追加 `--create-private OWNER/REPO`。
+- 项目模式按页轮流检查候选单字，跳过重复和不可用样本，最多选 64 字。并非每页都能入选。运行目录 NEW 位于 `PROJECT/local/handwriting/runs/编号`，核对统计在 NEW/report.json。
+- 续做手动采集可改用 `onboard --capture CAP1 --capture CAP2 --out NEW`，每个 CAP 对应一份已核对的采集目录，可只给一份。自动选取 15 至 64 个不同的可用汉字作为参考，保留采集中的其他亲笔字形。优先安排清晰、多样的参考样本。结果位于 NEW/profile 和 NEW/proof。需要新建本人私库且已有明确授权时追加 `--create-private OWNER/REPO`。
 - 入口优先复用匹配的解释器，否则使用用户目录下的独立虚拟环境。依赖为 requirements.txt、einops 0.8.1、torch 2.10.0 与 torchvision 0.25.0。Linux 和 Windows 检查 nvidia-smi 报告的 CUDA 版本，按 12.8 或 12.6 选择 [PyTorch 官方安装源](https://pytorch.org/get-started/previous-versions/)，并实测 CUDA。无兼容驱动默认使用 CPU，macOS 采用 PyPI 构建。可指定 `--device cuda` 要求使用显卡，或 `--device cpu`。显存紧张时自动减小推理批次。
-- 默认缓存位于 `~/.personal-handwriting/runtime/model`。先校验已有文件。缺少的文件优先从 [GitHub Releases · sdt-zh-v1](https://github.com/minase-asahi/personal-handwriting-skill/releases/tag/sdt-zh-v1) 获取。[中文权重](https://github.com/minase-asahi/personal-handwriting-skill/releases/download/sdt-zh-v1/checkpoint-iter199999.pth)为 273,587,031 字节，[参考模板](https://github.com/minase-asahi/personal-handwriting-skill/releases/download/sdt-zh-v1/Chinese_content.pkl)为 27,982,462 字节。依赖另计。两份文件都用脚本内置的 SHA-256 核验。下载公开附件无需 GitHub 登录。
+- 项目模式缓存位于 `PROJECT/local/handwriting/runtime/model`，手动模式默认缓存位于 `~/.personal-handwriting/runtime/model`。先校验已有文件。缺少的文件优先从 [GitHub Releases · sdt-zh-v1](https://github.com/minase-asahi/personal-handwriting-skill/releases/tag/sdt-zh-v1) 获取。[中文权重](https://github.com/minase-asahi/personal-handwriting-skill/releases/download/sdt-zh-v1/checkpoint-iter199999.pth)为 273,587,031 字节，[参考模板](https://github.com/minase-asahi/personal-handwriting-skill/releases/download/sdt-zh-v1/Chinese_content.pkl)为 27,982,462 字节。依赖另计。两份文件都用脚本内置的 SHA-256 核验。下载公开附件无需 GitHub 登录。
 - 单个附件不可用时，仅对该文件尝试原始来源。权重来自作者的[中文权重目录](https://drive.google.com/drive/folders/164kJ6VbRUBoOgLDnRVj1iyTLju35LErk)。模板来自作者的[数据目录](https://drive.google.com/drive/folders/17Ju2chVwlNvoX7HCKrhJOqySK-Y-hU8K)，程序通过 HTTP Range 读取 ZIP 索引和模板，不拉取完整训练集。`fetch` 和 `onboard` 的资源报告中，`sources` 按文件列出 `cache`、`github` 或 `upstream`。
-- 若下载中断或原始来源限流，保留已核对的采集目录、运行目录和权重的 `.part` 文件。用最新脚本和相同的 `--runtime` 路径重试，服务器支持时续传。已完成建库而仅部署失败时，直接重试部署。如果需要离线导入，可从上述 Release 或作者的[百度网盘](https://pan.baidu.com/s/1RNQSRhBAEFPe2kFXsHZfLA?pwd=xu9u)（提取码 xu9u）取得同版文件。使用下方 `prepare` 导入，不要跳过校验或把这些资源提交到个人字库。
-- 可用 `python -B scripts/handwriting.py fetch` 单独准备或检查资源，无须先安装深度学习依赖。`fetch` 和 `onboard` 均可指定相同的 `--runtime ROOT`。ROOT 指包含 model 子目录的根目录。
+- 若下载中断或原始来源限流，保留已核对的采集目录、运行目录和权重的 `.part` 文件。用最新脚本和相同的 `--project` 路径重试，手动模式沿用原 `--runtime`，服务器支持时续传。已完成建库而仅部署失败时，直接重试部署。如果需要离线导入，可从上述 Release 或作者的[百度网盘](https://pan.baidu.com/s/1RNQSRhBAEFPe2kFXsHZfLA?pwd=xu9u)（提取码 xu9u）取得同版文件。使用下方 `prepare` 导入，不要跳过校验或把这些资源提交到个人字库。
+- 可用 `python -B scripts/handwriting.py fetch` 单独准备或检查资源，无须先安装深度学习依赖。`fetch` 和手动模式的 `onboard` 均可指定相同的 `--runtime ROOT`。ROOT 指包含 model 子目录的根目录。
 - [SDT 源项目](https://github.com/dailenson/SDT/tree/ba1da572c5c9947a192672e7de639987b878603f)的推理代码随本项目发布，保留 [许可](../scripts/sdt_core/LICENSE)。本版使用包内导入、离线 ResNet 初始化、共享风格编码和增量解码。程序不从缓存目录导入代码。
 
 ## 已有文件及离线导入
