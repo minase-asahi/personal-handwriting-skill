@@ -1,0 +1,54 @@
+# Personal Handwriting · 个人笔迹
+
+把自己的手写照片做成可复用的字库，再将文字、Word 或带文字层的 PDF 排成手写 PNG。建库、补字、出图和可选的 GitHub 私库部署共用一个 [Agent Skill](skills/personal-handwriting/SKILL.md)。
+
+**这个公开仓库只提供工具和 310 个通用混排字符。** 你的笔迹由你提供，建好的字库应留在本地或自己的私有仓库里。
+
+建库或补字完成后，代理会用新字库写一小段话，在当前对话里展示手写样张并附上 PNG。你可以指定试写内容。样张不会提交到仓库。
+
+## 第一次使用
+
+把这个仓库的链接和下面这句话发给能查看图片、读写文件和运行 Python 的电脑代理。
+
+> 请检查这个仓库，把 `skills/personal-handwriting` 作为一个 Skill 使用。先检查本机环境，用我接下来提供的手写照片做一张切字核对图。我确认后再建库，先在本地试写，不上传。
+
+也可以下载仓库，将 [personal-handwriting](skills/personal-handwriting/SKILL.md) 所在的整个文件夹放到代理的技能目录。若代理没有自动发现技能，请让它直接读取该目录的 `SKILL.md`。仅能浏览 GitHub 文件的对话环境无法运行出图脚本。
+
+1. **提供样本。** 用正面拍摄、光线均匀的手写照片。尽量带上常用汉字、数字、大小写字母和需要的数学符号。先遮住姓名、证件号、签名等信息。
+2. **核对字形。** 代理对照原图转写或标框，脚本切字并生成 `review.png`。剔除涂改、缺笔和错切的字。只用已采集的字即可试写。
+3. **按需扩字。** 选取 15 至 64 张清晰的单个汉字作为参考，用 [SDT](skills/personal-handwriting/references/sdt.md) 先试写几个未采集的字。确认风格后，可生成 6,763 个 GB 2312 汉字。模型权重和字形模板需另行准备。
+4. **日常出图。** 已建字库可离线渲染，无需 GPU。缺字时会提示补写。新增样本可以建成新版本，保留旧库。
+
+## 可以怎样说
+
+| 需要 | 发给代理的话 |
+| --- | --- |
+| 出图 | 用 `$personal-handwriting` 把附件排成 A4 黑色手写 PNG，保留段落、数字和上下标。 |
+| 补字 | 检查这段话，分别列出无法显示的字符和还没有亲笔写法的字，生成补写表。 |
+| 透明图层 | 用我的字写“山川湖海”，输出透明背景的 PNG。 |
+| 跨设备使用 | 先预演把完整字库部署到我的新 GitHub 私有仓库，给我看目标和文件清单，等我确认再提交。 |
+
+出图优先使用核对过的亲笔字形。模型扩充的汉字和通用符号可能与本人笔迹有差异。支持 TXT、Markdown、DOCX 和文本型 PDF，复杂矩阵、图片公式和扫描页需要先核对或转写。透明图层需另行合成到背景照片。
+
+## 本地运行
+
+建议使用 Python 3.11 或 3.12，在独立虚拟环境中从仓库根目录运行。先检查 [依赖清单](skills/personal-handwriting/requirements.txt)。
+
+```sh
+python -m pip install --only-binary=:all: -r skills/personal-handwriting/requirements.txt
+python -B skills/personal-handwriting/scripts/handwriting.py doctor
+```
+
+初次检查显示 `profile` 为空是正常的。采集、字库路径、缺字检查和部署命令见 [操作手册](skills/personal-handwriting/references/workflow.md)。GPU 扩字需要额外的 [推理环境和资源](skills/personal-handwriting/references/sdt.md)。
+
+## 隐私与部署
+
+- 只使用本人或已获明确授权的笔迹。若使用云端代理，上传图片之前先了解该服务如何处理附件。
+- 原照片、正文、字库和模型请保存在公开仓库之外。不要把你的字库提交到本项目、公开分支或 Issue。
+- 私库部署需要已登录的 GitHub CLI 和完整字库。脚本默认离线预演，仅在明确确认后写入本人名下的私有仓库。部署内容包括可复用的字形和运行代码。即使删除文件，历史提交也可能保留字形。
+- 手机或其他设备需要能访问该私库并运行 Python 的环境。使用已有字库时无需再次运行模型。
+
+## 复用与许可
+
+- 照片处理和补写表复用 [Elizhng/personal-handwriting](https://github.com/Elizhng/personal-handwriting/tree/82317b1908d8f8805d5bbcc7141effc5ae777c90) 的部分代码，附 [MIT 许可](skills/personal-handwriting/references/Elizhng-MIT.txt)。
+- 扩字采用 [dailenson/SDT](https://github.com/dailenson/SDT/tree/ba1da572c5c9947a192672e7de639987b878603f) 的推理模块，附 [SDT 和 PyTorch 许可声明](skills/personal-handwriting/scripts/sdt_core/LICENSE)。模型权重、训练数据和模板均未随仓库分发。
