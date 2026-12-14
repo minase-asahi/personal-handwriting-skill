@@ -28,19 +28,30 @@ def audit(bank, text):
                     'sources': dict(Counter(source[t] for t in visible))}
 
 
-def check(bank, text, grid=None, *, personal=False):
+def check(bank, text, grid=None, *, personal=False, automatic=False):
     tokens, info = audit(bank, text)
+    blocked = info['missing']
     if personal:
         gaps = ''.join(t for t in dict.fromkeys(tokens)
                        if not t.isspace() and bank.source(t) != 'direct')
-        info = {**info, 'unrenderable': info['missing'], 'missing': gaps}
+        info['missing'] = gaps
+    # Only the Han subset of GB 2312 is supported by SDT. Other characters
+    # (including later CJK extensions) can still be captured directly.
+    candidates = ''.join(c for c in blocked
+                         if '\u4e00' <= c <= '\u9fff' and c.encode('gb2312', 'ignore'))
+    eligible = set(candidates)
+    info.update(unrenderable=blocked, sdt_candidates=candidates,
+                handwrite_required=''.join(c for c in blocked if c not in eligible))
+    if info['missing']:
+        info['next'] = '按顺序各写一次，拍照核对后建库或补入新版本，再用原文复查。'
     if grid is not None and info['missing']:
-        from photo_ops import generate_missing_grid_sheets
-        if len(info['missing']) > 504:
-            raise ValueError('一次最多打印 504 个补写格，请缩短样文。')
-        grid.mkdir(parents=True, exist_ok=False)
-        pages = generate_missing_grid_sheets(list(info['missing']), str(grid))
-        return {**info, 'sheets':pages}
+        from sheets import write_sheets
+        try:
+            info.update(write_sheets(info['missing'], grid, automatic=automatic))
+        except FileExistsError:
+            info['grid_error'] = '补写表目录已存在，请选新目录。已有内容未覆盖。'
+        except OSError:
+            info['grid_error'] = '无法写入补写表，请检查路径和权限，或直接照缺字清单补写。'
     return info
 
 

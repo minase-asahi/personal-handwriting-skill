@@ -6,13 +6,45 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def selection_file():
+    return Path.home() / '.personal-handwriting' / 'active.json'
+
+
+def select(path):
+    """Remember one verified version, never copy glyphs or edit an old profile."""
+    import profiles
+    target = selection_file()
+    if path is None:
+        if target.parent.exists():
+            profiles.ordinary(target.parent, True)
+        target.unlink(missing_ok=True)
+        return {'cleared': True}
+    path = path.expanduser().absolute()
+    summary = profiles.read(path).summary()
+    data = {'path':str(path), 'manifest':profiles.digest((path/'manifest.json').read_bytes())}
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    profiles.ordinary(target.parent, True)
+    tmp = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(profiles.encode(data))
+        os.replace(tmp.name, target)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+    result = {'selected':str(path), 'profile':summary}
+    if current(None) != path:
+        result['warning'] = '当前环境或项目已指定其他字库。此处请用 --profile 指定新版本。'
+    return result
+
+
 def current(explicit):
     if explicit:
-        return explicit
+        return explicit.expanduser()
     if (ROOT/'profile').exists():
         return ROOT/'profile'
     configured = os.environ.get('HANDWRITING_PROFILE')
@@ -21,14 +53,34 @@ def current(explicit):
     project = Path.cwd()/'.agents'/'skills'/'personal-handwriting'/'profile'
     if project.is_dir():
         return project
+    config = selection_file()
+    if config.exists() or config.is_symlink():
+        import profiles
+        try:
+            if profiles.ordinary(config).stat().st_size > 32768:
+                raise ValueError
+            data = json.loads(config.read_bytes())
+            selected = Path(data['path'])
+            if not selected.is_absolute():
+                raise ValueError
+            manifest = profiles.ordinary(selected / 'manifest.json')
+            if profiles.digest(manifest.read_bytes()) != data['manifest']:
+                raise ValueError
+            return selected
+        except (KeyError, TypeError, ValueError, OSError):
+            raise ValueError('默认字库已移动或改变。请用 use --profile DIR 重新选择，或用 use --clear 取消。') from None
     default = Path.home()/'.personal-handwriting'/'current'
     local = Path.cwd()/'handwriting-profiles'/'current'
     return local if not default.exists() and local.is_dir() else default
 
 
-def doctor(path, runtime, *, pillow_available=True):
-    env = {name:importlib.util.find_spec(name) is not None
-           for name in ('PIL','numpy','lxml','pypdf','torch','torchvision','einops')}
+def packages():
+    return {name:importlib.util.find_spec(name) is not None
+            for name in ('PIL','numpy','lxml','pypdf','torch','torchvision','einops')}
+
+
+def doctor(path, runtime, *, samples=None, pillow_available=True):
+    env = packages()
     info = {'python':sys.version.split()[0], 'packages':env, 'github_cli':bool(shutil.which('gh')),
             'profile':None, 'profile_path':str(path.resolve()), 'generic':None}
     if pillow_available and env['PIL']:
@@ -39,10 +91,9 @@ def doctor(path, runtime, *, pillow_available=True):
     else:
         env['PIL'] = False
         info.update(pillow_error())
-    if runtime:
-        model = runtime/'model'
-        return {**info, 'checkpoint_present':(model/'checkpoint-iter199999.pth').is_file(),
-                'template_present':any((model/f).is_file() for f in ('templates.npz','Chinese_content.pkl'))}
+    if runtime or samples:
+        from runtime import diagnose
+        info.update(diagnose(runtime, samples, env))
     return info
 
 
@@ -61,7 +112,13 @@ def parser():
             task.add_argument('--'+f, type=Path, required=f not in ('profile','grid'))
         return task
 
-    command('doctor','profile').add_argument('--runtime', type=Path)
+    diag = command('doctor','profile')
+    diag.add_argument('--runtime', type=Path)
+    diag.add_argument('--samples', type=Path)
+    command('prepare', 'runtime', 'checkpoint', 'template')
+    use = command('use').add_mutually_exclusive_group(required=True)
+    use.add_argument('--profile', type=Path)
+    use.add_argument('--clear', action='store_true')
     command('capture','photo','spec','out')
     expand = command('expand','runtime','samples','out')
     expand.add_argument('--preview')
@@ -73,8 +130,14 @@ def parser():
     build.add_argument('--from-skill', type=Path)
     build.add_argument('--sdt', type=Path)
     build.add_argument('--omit', default='')
-    command('check','input','profile','grid').add_argument('--personal',action='store_true')
-    img = command('render','input','profile','out')
+    build.add_argument('--replace', default='', help='用本次采集替换这些字的全部旧写法')
+    build.add_argument('--remove', default='', help='从新版本移除这些字的亲笔样本')
+    check = command('check','input','grid')
+    source = check.add_mutually_exclusive_group()
+    source.add_argument('--profile', type=Path)
+    source.add_argument('--blank', action='store_true', help='从零开始制作采样纸')
+    check.add_argument('--personal',action='store_true')
+    img = command('render','input','profile','out','grid')
     img.add_argument('--format', choices=('auto','note','a4'), default='auto')
     img.add_argument('--paper', choices=('plain','ruled'), default='plain')
     img.add_argument('--ink', choices=('black','blue'), default='black')
@@ -84,6 +147,7 @@ def parser():
     deploy = command('deploy','profile')
     deploy.add_argument('--repo',required=True)
     deploy.add_argument('--create',action='store_true')
+    deploy.add_argument('--allow-partial', action='store_true')
     deploy.add_argument('--apply',action='store_true')
     deploy.add_argument('--confirm')
     return cli
@@ -91,12 +155,21 @@ def parser():
 
 def run(args):
     if args.action == 'doctor':
-        return doctor(current(args.profile), args.runtime)
+        return doctor(current(args.profile), args.runtime, samples=args.samples)
+    if args.action == 'use':
+        return select(args.profile)
+    if args.action == 'prepare':
+        from runtime import prepare
+        return prepare(args.runtime, args.checkpoint, args.template)
     import profiles
     import release
     import render
 
     if args.action == 'expand':
+        from runtime import diagnose
+        state = diagnose(args.runtime, args.samples, packages())
+        if state['issues']:
+            return {'error':'扩字准备未完成。' + ' '.join(state['issues']), 'diagnostics':state}
         from generate_sdt import generate
         return generate(args)
     if args.action == 'capture':
@@ -104,16 +177,32 @@ def run(args):
         return capture(args.photo, args.spec, args.out)
     if args.action == 'build':
         return profiles.build(args.out, inks=args.ink, extend=args.extend,
-                              legacy=args.from_skill, trajectories=args.sdt, omit=args.omit)
+                              legacy=args.from_skill, trajectories=args.sdt, omit=args.omit,
+                              replace=args.replace, remove=args.remove)
     if args.action == 'package':
         return release.package(args.out)
-    path = current(args.profile)
+    path = None if getattr(args, 'blank', False) else current(args.profile)
     if args.action == 'deploy':
-        return release.deploy(path,args.repo,create=args.create,apply=args.apply,confirm=args.confirm)
-    bank = profiles.read(path)
+        return release.deploy(path,args.repo,create=args.create,apply=args.apply,confirm=args.confirm,
+                              allow_partial=args.allow_partial)
+    # Only the unconfigured default may start empty. Never mask a broken bank
+    # or a typo in an explicit path by silently switching to a different writer.
+    blank = path is None or (not args.profile and not os.environ.get('HANDWRITING_PROFILE')
+                             and not path.exists() and not path.is_symlink())
+    bank = profiles.Bank({}, {}, {}) if blank else profiles.read(path)
     text = render.read_text(args.input)
     if args.action == 'check':
-        return render.check(bank,text,args.grid,personal=args.personal)
+        return {**render.check(bank,text,args.grid,personal=args.personal), 'blank':blank}
+    out = args.out.resolve()
+    grid = args.grid or args.out.absolute().with_name(args.out.absolute().name + '-missing')
+    if grid.resolve() == out or out in grid.resolve().parents:
+        raise ValueError('请将补写表保存在出图目录之外。')
+    info = render.check(bank, text, grid, automatic=args.grid is None)
+    if info['missing']:
+        return {**info, 'blank':blank, 'error':'缺字，请先补写 ' + info['missing'][:120]}
+    if blank:
+        personal = render.check(bank, text, grid, personal=True, automatic=args.grid is None)
+        return {**personal, 'blank':True, 'error':'尚未建库。这些字有通用写法，请先采集本人的笔迹。'}
     return render.write(bank,text,args.out,style=args.format,paper=args.paper,ink=args.ink,
                         seed=args.seed,transparent=args.transparent)
 
@@ -124,7 +213,8 @@ def execute(args):
         from PIL import Image
     except ImportError:
         if args.action == 'doctor':
-            return doctor(current(args.profile), args.runtime, pillow_available=False)
+            return doctor(args.profile or ROOT/'profile', args.runtime,
+                          samples=args.samples, pillow_available=False)
         return pillow_error()
     try:
         result = run(args)

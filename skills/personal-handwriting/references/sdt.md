@@ -4,6 +4,8 @@
 
 ## 准备一次
 
+先看 `check` 返回的 `sdt_candidates`。仅对这些缺字考虑模型试写。若只有 `handwrite_required`，直接采集缺字，跳过模型安装。模型环境与日常排版环境可分开。
+
 只使用用户有权使用的本地资源。运行脚本不会下载模型、安装软件或上传任何内容。缺少依赖或数据时，先核对用户已有文件和授权，列出缺少项。用户可以先按已有亲笔字出图。
 
 - 使用 Python 3.10 以上、Pillow、NumPy、PyTorch 2.6 以上、与 PyTorch 匹配的 torchvision 和 einops。按 [PyTorch 官方环境选择器](https://pytorch.org/get-started/locally/) 选择 CPU 或适合本机的 CUDA 构建，使用独立环境。已在 Python 3.12、torch 2.10、torchvision 0.25 和 einops 0.8 上做过小样推理。
@@ -17,7 +19,14 @@
 | `model/Chinese_content.pkl` | `374779cb759382e3c440c7d689ad280799c72b5d3ca9c63a7cb9b8efaa865047` |
 | 已有转换版 `model/templates.npz`，可替代上一行 | `732ea25af939d424ef147a7597c59ade8001158ee13c6a145fe4fdd2241c5fdc` |
 
-权重校验后以 `weights_only=True` 加载并严格核对参数。模板优先读取禁用 pickle 的 NPZ。若仅有指定的 PKL，脚本只提取字符和像素的字面量，不执行反序列化。
+已有两个源文件时，可让脚本核对后自动复制到本地运行目录。已经就位则只检查。复制前会校验两份文件，遇到不同内容的目标会停止。
+
+```sh
+python -B scripts/handwriting.py prepare --runtime local-runtime --checkpoint SOURCE/checkpoint-iter199999.pth --template SOURCE/Chinese_content.pkl
+python -B scripts/handwriting.py doctor --runtime local-runtime --samples local-refs
+```
+
+检查 `issues` 中的全部缺项、样本数量及两项 `verified`。文件数不代表样本质量。权重校验后以 `weights_only=True` 加载并严格核对参数。模板优先读取禁用 pickle 的 NPZ。若仅有指定的 PKL，脚本只提取字符和像素的字面量，不执行反序列化。
 
 ## 先试写，再扩充
 

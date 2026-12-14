@@ -261,6 +261,22 @@ def _initial_state(repo, user, repo_id, branch, files):
     return head, old
 
 
+def _protect_full_bank(repo, old, files):
+    """A partial update must not downgrade an existing complete installation."""
+    key = PREFIX + 'profile/manifest.json'
+    if key not in old or json.loads(files[key])['summary']['complete']:
+        return
+    blob = _api(f'repos/{repo}/git/blobs/{old[key]}')
+    try:
+        if blob.get('encoding') != 'base64' or len(blob['content']) > 8192:
+            raise ValueError
+        raw = base64.b64decode(''.join(blob['content'].split()), validate=True)
+        if _git_hash(raw) != old[key] or json.loads(raw)['summary']['complete'] is not False:
+            raise ValueError
+    except (KeyError, ValueError, TypeError, AttributeError) as exc:
+        raise ValueError('远端有完整字库或无法核对版本，请为小字库使用单独的私有仓库。') from exc
+
+
 def publish(bundle: Path, repo: str, *, apply=False, create=False) -> dict:
     """Default is fully offline. Pass a fresh validated snapshot from the skill packager."""
     if (not isinstance(repo, str) or not re.fullmatch(OWNER + "/" + NAME, repo)
@@ -283,6 +299,7 @@ def publish(bundle: Path, repo: str, *, apply=False, create=False) -> dict:
         raise ValueError("远端 Skill 目录有额外文件或缺少清单，已停止以免覆盖。")
     changes = {k: v for k, v in files.items() if old.get(k) != expected[k]}
     if changes:
+        _protect_full_bank(repo, old, files)
         head = _commit(repo, branch, head, changes)
         actual, hashes = _state(repo, user, repo_id, branch)
         if head != actual or hashes != expected:

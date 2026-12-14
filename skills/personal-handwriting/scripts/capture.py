@@ -10,7 +10,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
 from photo_ops import (cluster_row_components, is_cjk, label_connected_components_8,
-                       load_ui_font, normalize_illumination_to_rgba)
+                       normalize_illumination_to_rgba)
+import sheets
 from typeset import decode
 
 MAX_PIXELS = 40_000_000
@@ -62,6 +63,11 @@ def _rect(coords, size, normalized=False):
 
 
 def _labels(plan):
+    if isinstance(plan, dict) and set(plan) == {'sheet'}:
+        chars = plan['sheet']
+        if not isinstance(chars, str) or not 1 <= len(chars) <= sheets.PER_PAGE:
+            raise ValueError('补写表标注有误，请用同一页的 JSON 文件。')
+        return chars
     if not isinstance(plan, dict) or set(plan) not in ({"rows"}, {"rows", "crop"}, {"boxes"}):
         raise ValueError("请给出逐行原文 rows 和可选的 crop，或逐字位置 boxes。")
     fields = plan.get("rows", plan.get("boxes"))
@@ -133,6 +139,61 @@ def _boxed(image, boxes):
             for item, rect in zip(boxes, rectangles)]
 
 
+def _sheet_corners(image):
+    # Search only near the corners on a bounded thumbnail. Reject ambiguous or
+    # badly cropped pages rather than interpreting the printed samples as ink.
+    thumb = ImageOps.contain(image, (1250, 1250)) if max(image.size) > 1250 else image
+    gray = np.asarray(thumb)
+    h, w = gray.shape
+    if w < 500 or not 1.05 < h/w < 1.9:
+        raise ValueError('请正向拍摄整张竖版补写表，保留四角黑块。')
+    corners = []
+    for x,y in ((0,0),(1,0),(1,1),(0,1)):
+        x0,y0 = x*(w-w//4),y*(h-h//5)
+        region = gray[y0:y0+h//5, x0:x0+w//4]
+        mask = region < np.percentile(region, 80) * .59
+        if np.sum(mask[:,1:] != mask[:,:-1]) > 9000:
+            raise ValueError('补写表角落杂点过多，请铺平并重新拍摄。')
+        _, components = label_connected_components_8(mask)
+        options = [k for k in components if .012*w < k['w'] < .055*w
+                   and .66 < k['h']/k['w'] < 1.5 and k['area'] > .67*k['w']*k['h']]
+        if not options:
+            raise ValueError('未检测到完整的四角黑块，请重拍或改用逐字框。')
+        a,b,c,d = max(options, key=lambda k:k['area'])['bbox']
+        corners.append(((x0+(a+c)/2)*image.width/w, (y0+(b+d)/2)*image.height/h))
+    return corners
+
+
+def _sheet(image, chars):
+    # Solve the output-to-input mapping expected by Pillow's perspective transform.
+    matrix, points = [], []
+    for (x,y),(u,v) in zip(sheets.CORNERS, _sheet_corners(image)):
+        matrix.extend([[x,y,1,0,0,0,-u*x,-u*y], [0,0,0,x,y,1,-v*x,-v*y]])
+        points.extend([u,v])
+    try:
+        coeffs = np.linalg.solve(matrix, points)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError('无法校正补写表，请正对纸面重新拍摄。') from exc
+    page = image.transform((sheets.WIDTH,sheets.HEIGHT), Image.Transform.PERSPECTIVE,
+                           tuple(coeffs), Image.Resampling.BICUBIC, fillcolor=255)
+    gray = np.asarray(page)
+    for x,y,expected in sheets.code_points(chars):
+        threshold = np.median(gray[y-30:y-14,x-7:x+8]) * .65
+        if (np.median(gray[y-3:y+4,x-3:x+4]) < threshold) != bool(expected):
+            raise ValueError('补写表页码、方向或定位不符，请核对原页与 JSON，或改用逐字框。')
+    pairs = []
+    for i, (char, (l,t,r,b)) in enumerate(zip(chars, sheets.cells(len(chars))), 1):
+        try:
+            area = page.crop((l+7,t+7,r-6,b-6))
+            mask = _mask(area)
+            if np.count_nonzero(mask >= 90) < max(8, mask.size * .00065):
+                raise ValueError
+            pairs.append((char, _clean(mask)))
+        except ValueError as exc:
+            raise ValueError(f'第 {i} 格「{char}」空白或不清晰，请补写或单独框选已写的字。') from exc
+    return pairs
+
+
 def _intervals(components, axis):
     bands = []
     for entry in sorted(components, key=lambda c: c["bbox"][axis]):
@@ -162,8 +223,19 @@ def _slice_row(row, chars, labels, alpha):
     groups = cluster_row_components(row, len(chars), row_height)
     if len(groups) != len(chars):
         raise ValueError(UNCLEAR)
-    for c, group in zip(chars, groups):
+    by_id = {comp['id']:comp for comp in row}
+    has_cjk = any(map(is_cjk, chars))
+    for position, (c, group) in enumerate(zip(chars, groups), 1):
         left, right = group["x0"], group["x1"]
+        height = group["y1"] - group["y0"]
+        # Never silently squeeze a whole letter into a punctuation cell, or
+        # absorb a separated punctuation mark when a transcript is too short.
+        pieces = _intervals([by_id[i] for i in group['cids']], 0)
+        gap = max((b[0]-a[1] for a,b in zip(pieces, pieces[1:])), default=0)
+        if ((c in '，。、,.·' and max(right-left, height) > .60*row_height and has_cjk)
+                or (is_cjk(c) and gap > .18*row_height and right-left > .92*row_height)
+                or (is_cjk(c) and max(right-left, height) < .30*row_height)):
+            raise ValueError(f'第 {position} 个字符「{c}」附近疑似漏字或错切，请核对标点和逐行原文，或改用逐字框。')
         if right-left > row_height*1.6 and c not in "一-−—_" and (is_cjk(c) or len(chars) > 1):
             raise ValueError(UNCLEAR)
         if is_cjk(c) and c not in "丨亅丿" and right-left < row_height*0.13:
@@ -173,9 +245,27 @@ def _slice_row(row, chars, labels, alpha):
         yield c, _clean(pixels)
 
 
+def _remove_ruling(alpha):
+    """Suppress repeated, pale, page-spanning rules. Preserve dark crossing ink."""
+    if alpha.shape[1] < 180:
+        return alpha
+    pale = (alpha >= 22) & (alpha < 155)
+    rows = pale.mean(axis=1) >= .60
+    starts = np.flatnonzero(rows & ~np.r_[False,rows[:-1]])
+    stops = np.flatnonzero(rows & ~np.r_[rows[1:],False]) + 1
+    thin = [(a,b) for a,b in zip(starts, stops) if b-a <= max(4, len(rows)//240)]
+    if len(thin) < 2:
+        return alpha
+    clean = alpha.copy()
+    for a,b in thin:
+        strip = clean[max(0,a-1):b+1]
+        strip[strip < 155] = 0
+    return clean
+
+
 def _rows(image, plan):
     crop = _rect(plan.get("crop", [0, 0, 1, 1]), image.size, normalized=True)
-    alpha = _mask(image.crop(crop))
+    alpha = _remove_ruling(_mask(image.crop(crop)))
     binary = alpha >= 30
     if np.count_nonzero(binary[:, 1:] != binary[:, :-1]) > 300_000:
         raise ValueError("照片杂点过多，请裁切或改用逐字框。")
@@ -184,8 +274,13 @@ def _rows(image, plan):
     if not visible or len(visible) > 5000:
         raise ValueError(UNCLEAR)
     groups = _row_groups(visible, len(plan["rows"]))
-    return [pair for group, chars in zip(groups, plan["rows"])
-            for pair in _slice_row(group, chars, labels, alpha)]
+    pairs = []
+    for line, (group, chars) in enumerate(zip(groups, plan["rows"]), 1):
+        try:
+            pairs.extend(_slice_row(group, chars, labels, alpha))
+        except ValueError as exc:
+            raise ValueError(f'第 {line} 行，{exc}') from exc
+    return pairs
 
 
 def _metrics(char, mask):
@@ -227,7 +322,7 @@ def _review(pairs, out):
     w, h = REVIEW_CELL
     cols = min(8, len(pairs))
     canvas = Image.new("RGB", (cols*w, ((len(pairs)+cols-1)//cols)*h), "white")
-    draw, font = ImageDraw.Draw(canvas), load_ui_font(16)
+    draw, font = ImageDraw.Draw(canvas), sheets.load_ui_font(16)
     for i, (char, mask) in enumerate(pairs):
         x, y = i % cols*w, i // cols*h
         draw.text((x+5, y+4), f"{i+1}  {char}  U+{ord(char):04X}", fill="#384757", font=font)
@@ -241,7 +336,10 @@ def capture(photo: Path, spec: Path, out: Path) -> dict:
         raise FileExistsError("采样目录已存在，请使用新目录。")
     plan = _read_plan(spec)
     image = _open_photo(photo)
-    pairs = _boxed(image, plan["boxes"]) if "boxes" in plan else _rows(image, plan)
+    if 'sheet' in plan:
+        pairs = _sheet(image, plan['sheet'])
+    else:
+        pairs = _boxed(image, plan["boxes"]) if "boxes" in plan else _rows(image, plan)
     glyphs = {}
     for char, mask in pairs:
         glyphs.setdefault(char, []).append(_record(char, mask))

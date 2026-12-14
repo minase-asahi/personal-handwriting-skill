@@ -2,10 +2,8 @@
 Commit 82317b1908d8f8805d5bbcc7141effc5ae777c90. See references/Elizhng-MIT.txt.
 Selected image functions only. Local imports reduced.
 """
-import math
-import os
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps
+from PIL import Image, ImageFilter
 
 def is_cjk(ch: str) -> bool:
     return "\u4e00" <= ch <= "\u9fff"
@@ -13,33 +11,6 @@ def is_cjk(ch: str) -> bool:
 
 def clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
-
-
-def load_ui_font(size: int = 24):
-    """Cross-platform CJK-capable font loader for labels, grids, and contact sheets."""
-    candidates = [
-        # macOS
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/System/Library/Fonts/STHeiti Medium.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        # Linux
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        # Windows
-        "C:/Windows/Fonts/msyh.ttc",
-        "C:/Windows/Fonts/simhei.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-    ]
-    for fp in candidates:
-        if os.path.exists(fp):
-            try:
-                return ImageFont.truetype(fp, size)
-            except Exception:
-                continue
-    return ImageFont.load_default()
 
 
 def normalize_illumination_to_rgba(
@@ -173,68 +144,6 @@ def label_connected_components_8(mask_bool: np.ndarray):
         for cid, (x0, y0, x1, y1, area) in stats.items()
     ]
     return label_img, comps
-
-def generate_missing_grid_sheets(missing_chars: list[str], grid_dir: str) -> list[str]:
-    os.makedirs(grid_dir, exist_ok=True)
-    if not missing_chars:
-        return []
-    cjk_m = [c for c in missing_chars if is_cjk(c)]
-    sym_m = [c for c in missing_chars if not is_cjk(c)]
-    chars = cjk_m + sym_m
-
-    W, H = 1654, 2339  # A4 200 DPI
-    cols, rows = 12, 14
-    per_page = cols * rows
-    n_pages = math.ceil(len(chars) / per_page)
-
-    margin_x, margin_top, margin_bottom = 105, 155, 95
-    cell_w = (W - 2 * margin_x) / cols
-    cell_h = (H - margin_top - margin_bottom) / rows
-    label_h = int(cell_h * 0.24)
-
-    font_title = load_ui_font(30)
-    font_hint = load_ui_font(19)
-    font_label = load_ui_font(24)
-
-    out_paths = []
-    page_imgs = []
-    for p_idx in range(n_pages):
-        img = Image.new("RGB", (W, H), (255, 255, 255))
-        draw = ImageDraw.Draw(img)
-        title = f"Missing Handwriting Glyphs ({len(chars)} chars, Page {p_idx + 1}/{n_pages})"
-        draw.text((margin_x, 42), title, fill=(25, 25, 25), font=font_title)
-        draw.text(
-            (margin_x, 86),
-            "Write each character neatly inside its box with a black gel pen; photograph flat under even lighting.",
-            fill=(90, 90, 90),
-            font=font_hint,
-        )
-        # Corner fiducials
-        for fx, fy in ((62, 112), (W - 62, 112), (62, H - 62), (W - 62, H - 62)):
-            draw.rectangle([fx - 14, fy - 14, fx + 14, fy + 14], fill=(20, 20, 20))
-
-        chunk = chars[p_idx * per_page : (p_idx + 1) * per_page]
-        for idx, ch in enumerate(chunk):
-            r, c = divmod(idx, cols)
-            x0 = int(round(margin_x + c * cell_w))
-            y0 = int(round(margin_top + r * cell_h))
-            x1 = int(round(margin_x + (c + 1) * cell_w))
-            y1 = int(round(margin_top + (r + 1) * cell_h))
-            draw.rectangle([x0, y0, x1, y1], outline=(190, 190, 190), width=2)
-            draw.line([x0, y0 + label_h, x1, y0 + label_h], fill=(215, 215, 215), width=1)
-            draw.text((x0 + 8, y0 + 3), ch, fill=(70, 70, 70), font=font_label)
-
-        out_png = os.path.join(grid_dir, f"missing_grid_p{p_idx + 1}.png")
-        img.save(out_png)
-        out_paths.append(out_png)
-        page_imgs.append(img)
-
-    if page_imgs:
-        pdf_path = os.path.join(grid_dir, "missing_grid.pdf")
-        page_imgs[0].save(pdf_path, save_all=True, append_images=page_imgs[1:], resolution=200.0)
-        out_paths.append(pdf_path)
-    return out_paths
-
 
 def find_strip_peaks(proj: np.ndarray, expected_n: int) -> list[int]:
     H = len(proj)

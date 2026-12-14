@@ -11,22 +11,9 @@ import sys
 import numpy as np
 from PIL import Image, ImageOps
 from sdt import decode
+from runtime import CHECKPOINT_SHA, TILES_SHA, CONTENT_SHA, verified_bytes
 
 COUNT = 6763
-CHECKPOINT_SHA = "e23ae03af8099c9fa09bc4f1b80dad3f3457cc73e651e4f6e23ff6aa1e41aa89"
-TILES_SHA = "732ea25af939d424ef147a7597c59ade8001158ee13c6a145fe4fdd2241c5fdc"
-CONTENT_SHA = "374779cb759382e3c440c7d689ad280799c72b5d3ca9c63a7cb9b8efaa865047"
-
-
-def verified_bytes(path, expected, limit):
-    """Verify the exact bytes used subsequently, before decoding any model data."""
-    if not path.is_file() or path.is_symlink() or path.stat().st_size > limit:
-        raise ValueError(f"Missing or invalid model asset: {path.name}")
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    if len(data) > limit or hashlib.sha256(data).hexdigest() != expected:
-        raise ValueError(f"Unexpected SHA-256 for {path.name}")
-    return data
 
 
 def literals(data):

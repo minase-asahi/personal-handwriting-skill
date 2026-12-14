@@ -187,18 +187,32 @@ def legacy_bank(folder):
     data = checked(typeset.load(ordinary(assets/'ink.json')), clean=True)
     if (assets/'daily.json').exists():
         data = merge(data, checked(typeset.load(ordinary(assets/'daily.json')), clean=True))
-    legacy = checked(mixed.mixed_glyphs(ordinary(assets/'mixed.json.gz')), clean=True)
+    legacy = (checked(mixed.mixed_glyphs(ordinary(assets/'mixed.json.gz')), clean=True)
+              if (assets/'mixed.json.gz').exists() else {})
+    paths = sdt.load(ordinary(assets/'sdt.json.gz')) if (assets/'sdt.json.gz').exists() else {}
     # Keep the mixed library as a fallback. Reviewed direct ink always wins.
-    return Bank(data, sdt.load(ordinary(assets/'sdt.json.gz')), legacy)
+    return Bank(data, paths, legacy)
 
 
-def build(out, *, inks=(), extend=None, legacy=None, trajectories=None, omit=''):
+def build(out, *, inks=(), extend=None, legacy=None, trajectories=None, omit='',
+          replace='', remove=''):
     if extend and legacy:
         raise ValueError('请指定一种已有字库。')
     old = read(extend) if extend else legacy_bank(legacy) if legacy else Bank({}, {}, {})
-    direct = old.direct
+    replacing, deleting = set(replace), set(remove)
+    if replacing & deleting or (replacing | deleting) & set(omit):
+        raise ValueError('同一字不能同时替换、删除或排除。')
+    if (replacing | deleting) - old.direct.keys():
+        raise ValueError('要替换或删除的字必须在旧库中有亲笔样本。')
+    # Drop *all* old variants before merging. This never edits the source profile.
+    dropped = replacing | deleting
+    direct = {k:v for k,v in old.direct.items() if k not in dropped}
     for ink in inks:
         direct = merge(direct, checked(typeset.load(ordinary(ink)), clean=True))
+    if replacing - direct.keys():
+        raise ValueError('替换的每个字都必须有新采集的亲笔样本。')
+    if deleting & direct.keys():
+        raise ValueError('删除的字也出现在新样本中，如要纠错请改用 --replace。')
     paths = sdt.load(ordinary(trajectories), partial=True) if trajectories else {}
     generated = old.generated | paths
     if any(c not in direct or c not in generated for c in omit):

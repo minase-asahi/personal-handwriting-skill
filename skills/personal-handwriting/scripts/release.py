@@ -7,7 +7,7 @@ import publish
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ('capture', 'generate_sdt', 'handwriting', 'ingest', 'mixed', 'photo_ops', 'profiles',
-           'publish', 'release', 'render', 'sdt', 'typeset')
+           'publish', 'release', 'render', 'runtime', 'sdt', 'sheets', 'typeset')
 CORE = ('__init__.py', 'encoder.py', 'gmm.py', 'model.py', 'transformer.py', 'LICENSE')
 PUBLIC = (
     'SKILL.md', 'LICENSE', 'agents/openai.yaml', 'requirements.txt', 'assets/base.json.gz',
@@ -39,10 +39,11 @@ def package(path):
     return {'archive': str(path), 'files': len(data), 'sha256': profiles.digest(path.read_bytes())}
 
 
-def bundle(profile, out):
+def bundle(profile, out, *, allow_partial=False):
     bank = profiles.read(profile)
-    if not bank.summary()['complete']:
-        raise ValueError('试写字库只用于本地预览，完整部署需要 6763 个汉字和 310 个混排字符。')
+    if not bank.summary()['complete'] and not (allow_partial and bank.direct):
+        raise ValueError('完整部署需要 6763 个模型汉字和 310 个混排字符。'
+                         '已核对的亲笔小字库可用 --allow-partial 单独预演。')
     # Repack masks from decoded pixels. No extraneous user fields, raw input, or metadata.
     reviewed = profiles.Bank(profiles.checked(bank.direct, clean=True), bank.generated,
                              profiles.checked(bank.extra, clean=True))
@@ -57,16 +58,18 @@ def bundle(profile, out):
     return path
 
 
-def deploy(profile, repo, *, create=False, apply=False, confirm=None):
+def deploy(profile, repo, *, create=False, apply=False, confirm=None, allow_partial=False):
     if apply and not confirm:
         raise ValueError('请先预演并取得授权，再用 --confirm 指定预演摘要。')
     with tempfile.TemporaryDirectory(prefix='ink-release-') as tmp:
         dest = Path(tmp) / 'snapshot'
-        bundle(profile, dest)
+        folder = bundle(profile, dest, allow_partial=allow_partial)
+        summary = profiles.read(folder / 'profile').summary()
         plan = publish.publish(dest, repo)
-        stamp = profiles.digest(profiles.encode({'create':create, 'repo':repo, 'files':plan['files']}))
+        mode = {'create_only': create, 'allow_partial': allow_partial, 'profile': summary}
+        stamp = profiles.digest(profiles.encode({**mode, 'repo':repo, 'files':plan['files']}))
         if not apply:
-            return {**plan, 'create_only':create, 'confirm':stamp}
+            return {**plan, **mode, 'confirm':stamp}
         if confirm != stamp:
             raise ValueError('仓库、字库或程序与预演内容不符，请重新预演。')
-        return publish.publish(dest, repo, create=create, apply=True)
+        return {**publish.publish(dest, repo, create=create, apply=True), **mode}
