@@ -1,0 +1,4 @@
+interface:
+  display_name: "个人笔迹"
+  short_description: "从照片建立个人字库，安全部署到私有仓库，按原文生成手写图片"
+  default_prompt: "用 $personal-handwriting 根据我的笔迹建立字库，或用已有字库生成手写图。"
