@@ -1,70 +1,46 @@
-name: Publish verified SDT Chinese assets
+name: Verify published SDT Chinese assets
 
 on:
   push:
     branches: ['release/sdt-zh-v1']
     paths: ['.github/workflows/release-sdt.yml']
 
-permissions: {}
-concurrency: release-sdt-zh-v1
+permissions:
+  contents: read
 
 jobs:
-  publish:
+  verify:
     if: github.repository == 'minase-asahi/personal-handwriting-skill'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      REVISION: '3f0c2f7960dae6380056c52b2c0ab912857cb0c8'
-      TAG: sdt-zh-v1
+    timeout-minutes: 8
     steps:
-      - name: Check out the original upstream-only downloader
+      - name: Check out the released downloader
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: '3f0c2f7960dae6380056c52b2c0ab912857cb0c8'
+          ref: 'f6ed39237ccdafc7282f6718e00110a2265fb6e2'
           persist-credentials: false
-      - name: Fetch the two original resources and verify both digests
+      - name: Fetch both public assets with no login, then reuse the cache
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          test "$(git rev-parse 'HEAD^{tree}')" = '3452247c537f76267a986aea13e0e58e694a7818'
-          scripts=skills/personal-handwriting/scripts
-          python3 -B "$scripts/handwriting.py" fetch --runtime "$RUNNER_TEMP/source"
-          cd "$RUNNER_TEMP/source/model"
-          head -n 21 "$GITHUB_WORKSPACE/$scripts/sdt_core/LICENSE" > SDT-LICENSE.txt
-          cat > SHA256SUMS.txt <<'SUMS'
-          e23ae03af8099c9fa09bc4f1b80dad3f3457cc73e651e4f6e23ff6aa1e41aa89  checkpoint-iter199999.pth
-          374779cb759382e3c440c7d689ad280799c72b5d3ca9c63a7cb9b8efaa865047  Chinese_content.pkl
-          60d878f9171eb8cbb65260c09840c1c14f9f6dfed59ff5447ad7183bfe3d75ee  SDT-LICENSE.txt
-          SUMS
-          sha256sum -c SHA256SUMS.txt
-          cat > notes.md <<'NOTES'
-          [Personal Handwriting](https://github.com/minase-asahi/personal-handwriting-skill#第一次使用) 首次扩字时会自动获取这两份资源。已有成品字库的用户无需下载。
-
-          - [中文预训练权重](https://drive.google.com/drive/folders/164kJ6VbRUBoOgLDnRVj1iyTLju35LErk) `checkpoint-iter199999.pth`，273,587,031 字节。
-          - [中文字形模板](https://drive.google.com/drive/folders/17Ju2chVwlNvoX7HCKrhJOqySK-Y-hU8K) `Chinese_content.pkl`，27,982,462 字节。仅包含字形参考，不含训练样本或用户照片。
-
-          两份文件均来自 [Gang Dai 等人的 SDT 项目](https://github.com/dailenson/SDT)（CVPR 2023），内容与上游原件一致。附有 SHA-256 校验值和上游软件许可。模型与模板保留原权利归属和使用条件，未另行授予许可。请通过[项目脚本](https://github.com/minase-asahi/personal-handwriting-skill/blob/main/skills/personal-handwriting/references/sdt.md)校验导入。
-          NOTES
-      - name: Create a separate model release without replacing the app release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/source/model"
-          sha256sum -c SHA256SUMS.txt
-          gh release create "$TAG" checkpoint-iter199999.pth Chinese_content.pkl SDT-LICENSE.txt SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$REVISION" --latest=false \
-            --title 'SDT 中文预训练权重与字形模板 · v1' --notes-file notes.md
-      - name: Verify both public downloads without credentials
-        run: |
-          set -euo pipefail
-          mkdir "$RUNNER_TEMP/clean"
-          cd "$RUNNER_TEMP/clean"
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
-          for file in checkpoint-iter199999.pth Chinese_content.pkl SDT-LICENSE.txt SHA256SUMS.txt; do
-            curl -fsSL --proto '=https' --max-time 160 --retry 2 --output "$file" "$url/$file"
+          script=skills/personal-handwriting/scripts/handwriting.py
+          runtime=$(mktemp -d)
+          python3 -B "$script" fetch --runtime "$runtime" | tee cold.json
+          python3 -B "$script" fetch --runtime "$runtime" | tee warm.json
+          python3 -I - <<'PY'
+          import json
+          from pathlib import Path
+          cold = json.loads(Path('cold.json').read_text())
+          warm = json.loads(Path('warm.json').read_text())
+          assets = {'checkpoint-iter199999.pth', 'Chinese_content.pkl'}
+          assert cold['sources'] == dict.fromkeys(assets, 'github')
+          assert cold['downloaded_bytes'] == 273587031 + 27982462
+          assert warm['sources'] == dict.fromkeys(assets, 'cache')
+          assert set(warm['verified']) == assets and warm['downloaded_bytes'] == 0
+          PY
+          cd "$runtime/model"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/sdt-zh-v1"
+          for file in SDT-LICENSE.txt SHA256SUMS.txt; do
+            curl -fsSL --proto '=https' --max-time 60 --retry 2 --output "$file" "$url/$file"
           done
-          cmp SHA256SUMS.txt "$RUNNER_TEMP/source/model/SHA256SUMS.txt"
+          echo 'ff312ccd2584a473b28deac5886a9f43128a3f2e28d986ab5aece5d0907542cc  SHA256SUMS.txt' | sha256sum -c -
           sha256sum -c SHA256SUMS.txt
