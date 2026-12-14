@@ -7,7 +7,7 @@ from torch.nn import functional as F
 EM = 512
 DEFAULT_RADIUS = 12.5 / EM
 MAX_POINTS = 240
-MAX_DISTANCE_PAIRS = 4_000_000
+MAX_DISTANCE_PAIRS = 6_000_000
 
 
 def _stroke_features(line):
@@ -54,6 +54,10 @@ def pack(paths, device):
     groups = [np.stack(list(map(pad, group))) for group in zip(*rows)]
     mask = np.stack([np.arange(n) < len(row[0]) for row in rows])
     return tuple(torch.as_tensor(array, device=device) for array in groups + [mask])
+
+
+def take(batch, ids):
+    return tuple(field[ids] for field in batch)
 
 
 class Pen(nn.Module):
@@ -118,7 +122,7 @@ def ink(pts, radius, following, size, valid):
         r = radius.gather(1, idx) * (1 - t) + widths.gather(1, idx) * t
         return torch.sigmoid((r - distance) * (size * 3.7))
 
-    block = max(1, MAX_DISTANCE_PAIRS // (pts.size(0) * pts.size(1)))
+    block = max(256, MAX_DISTANCE_PAIRS // (pts.size(0) * pts.size(1)))
     pieces = [coverage(pixels) for pixels in grid.split(block)]
     return torch.cat(pieces, dim=1).reshape(len(pts), 1, size, size)
 
@@ -133,7 +137,8 @@ def compare(pred, target):
     def smooth(a, k):
         return F.avg_pool2d(a, k, 1, k//2, count_include_pad=False)
 
-    return torch.stack([dice(smooth(pred, k), smooth(target, k)) for k in (1, 5, 11)], 1)
+    return torch.stack([dice(pred, target), dice(smooth(pred, 5), smooth(target, 5)),
+                        dice(smooth(pred, 11), smooth(target, 11))], 1)
 
 
 def objective(model, batch, target):

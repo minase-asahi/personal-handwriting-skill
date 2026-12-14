@@ -128,6 +128,7 @@ def parser():
                       help='默认训练并导出模型字形。ink 保留亲笔优先的兼容流程。')
     full.add_argument('--project', type=Path, help='从项目清单自动获取全部已核对的采集目录')
     full.add_argument('--out', type=Path)
+    full.add_argument('--supplement', default='', help='明确允许加入的已核对、模型字表外的亲笔字符')
     full.add_argument('--capture', type=Path, action='append',
                       help='经核对的 capture 目录，多张照片可重复')
     full.add_argument('--runtime', type=Path)
@@ -146,6 +147,7 @@ def parser():
     build = command('build','out')
     build.add_argument('--ink', action='append', type=Path, default=[])
     build.add_argument('--extend', type=Path)
+    build.add_argument('--supplement', default='', help='只补指定的无法显示的字，保留其余模型字形')
     build.add_argument('--from-skill', type=Path)
     build.add_argument('--sdt', type=Path)
     build.add_argument('--omit', default='')
@@ -155,7 +157,9 @@ def parser():
     source = check.add_mutually_exclusive_group()
     source.add_argument('--profile', type=Path)
     source.add_argument('--blank', action='store_true', help='从零开始制作采样纸')
-    check.add_argument('--personal',action='store_true')
+    coverage = check.add_mutually_exclusive_group()
+    coverage.add_argument('--personal',action='store_true',help='查无直接字形且无单字训练记录的字符')
+    coverage.add_argument('--direct-only',action='store_true',help='只认保留的原始字形')
     img = command('render','input','profile','out','grid')
     img.add_argument('--format', choices=('auto','note','a4'), default='auto')
     img.add_argument('--paper', choices=('plain','ruled'), default='plain')
@@ -204,7 +208,7 @@ def run(args):
     if args.action == 'build':
         return profiles.build(args.out, inks=args.ink, extend=args.extend,
                               legacy=args.from_skill, trajectories=args.sdt, omit=args.omit,
-                              replace=args.replace, remove=args.remove)
+                              replace=args.replace, remove=args.remove, supplement_keys=args.supplement)
     if args.action == 'package':
         return release.package(args.out)
     path = None if getattr(args, 'blank', False) else current(args.profile)
@@ -218,7 +222,8 @@ def run(args):
     bank = profiles.Bank({}, {}, {}) if blank else profiles.read(path)
     text = render.read_text(args.input)
     if args.action == 'check':
-        return {**render.check(bank,text,args.grid,personal=args.personal), 'blank':blank}
+        return {**render.check(bank,text,args.grid,personal=args.personal,
+                               direct_only=args.direct_only), 'blank':blank}
     out = args.out.resolve()
     grid = args.grid or args.out.absolute().with_name(args.out.absolute().name + '-missing')
     if grid.resolve() == out or out in grid.resolve().parents:

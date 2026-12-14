@@ -38,14 +38,33 @@ class WordCapture(unittest.TestCase):
     def test_count_by_box_and_reject_bad_tokens(self):
         plan = self.plan(['AA']*64 + ["it's"]*64 + ['AB']*64 + ['OK']*64)
         self.assertEqual(self.read(plan), plan)
-        for labels in (['aa']*65, ['x'*33], [''], ['two words'], ['汉字'], ['a1'], [' '],
+        for labels in (['aa']*257, ['x'*33], [''], ['two words'], ['汉字'], ['a1'], [' '],
                        ["'a"], ["a'"], ["a''b"], ['éa'], ['a\nb'], ['\u0301'], [42]):
             with self.subTest(labels=labels), self.assertRaises(ValueError):
                 self.read(self.plan(labels))
         for kind, value in [('rows',['ab']), ('sheet','ab')]:
             self.assertEqual(capture._labels({kind:value}), 'ab')
+        self.assertEqual(self.read({'rows':['A'*65]}),{'rows':['A'*65]})
         with self.assertRaises(ValueError):
-            self.read({'rows':['A'*65]})
+            self.read({'rows':['A'*257]})
+
+    def test_repeated_variants_are_capped_after_review(self):
+        from unittest.mock import patch
+        self.read(self.plan(['aa']*65 + ['山']*66))
+        out = self.root/'repeated'
+        pairs = [('aa',Image.new('L',(60,24),k)) for k in range(100,165)]
+        pairs += [('山',Image.new('L',(40,50),k)) for k in range(100,166)]
+        with patch.object(capture,'_boxed',return_value=pairs):
+            info = capture.capture(self.photo,self.root/'plan.json',out)
+        self.assertEqual((info['captured'],info['kept_variants'],info['dropped_variants']),(131,128,3))
+        self.assertTrue(info['warnings'])
+        self.assertEqual(len(list((out/'samples').glob('*.png'))),66)
+        ink = profiles.checked(typeset.load(out/'ink.json'))
+        self.assertEqual([len(ink[k]) for k in ('aa','山')],[64,64])
+        self.assertEqual(ink['aa'][0],capture._record(*pairs[0]))
+        self.assertEqual(ink['aa'][-1],capture._record(*pairs[64]))
+        with Image.open(info['review']) as sheet:
+            self.assertEqual(sheet.height,capture.REVIEW_CELL[1]*33)
 
     def test_word_and_han_capture(self):
         plan = self.plan(["can't", '山'])
@@ -63,6 +82,25 @@ class WordCapture(unittest.TestCase):
         self.assertGreater(word.advance,word.width)
         with Image.open(info['review']) as sheet:
             self.assertGreaterEqual(sheet.width, 500)
+
+    def test_full_capture_repeated_boxes_still_select_one_han(self):
+        import selection
+        page = Image.new('L',(10*64,7*64),255)
+        boxes = []
+        for i in range(65):
+            x,y = 64*(i%10), 64*(i//10)
+            ImageDraw.Draw(page).line([(x+10,y+15),(x+30,y+50),(x+52,y+15)],fill=0,width=5)
+            boxes.append({'char':'水','box':[x,y,x+64,y+64]})
+        page.save(self.photo)
+        self.read({'boxes':boxes})
+        out = self.root/'repeated-crops'
+        info = capture.capture(self.photo,self.root/'plan.json',out)
+        picked = selection.select([out])
+        self.assertEqual(info['captured'],65)
+        self.assertEqual(info['dropped_variants'],1)
+        self.assertEqual(len(profiles.checked(typeset.load(out/'ink.json'))['水']),64)
+        self.assertEqual(set(picked.refs),{'水'})
+        self.assertFalse(picked.validation or picked.test)
 
     def test_width_and_descenders(self):
         mask = Image.new('L',(1800,35),255)

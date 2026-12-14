@@ -17,90 +17,145 @@ def pack(mask, metrics):
     return {'metrics': list(metrics), 'png': base64.b64encode(stream.getvalue()).decode('ascii')}
 
 
-def _canvas(record):
+SEED, EPOCHS, BATCH = 14781, 120, 18
+LEARNING_RATES = (.043, .003)
+DECAY, ETA_MIN, CURVATURE = .0001, .00018, .25
+CODE_SHAPE = (12, 12, 30)
+
+
+def _cv2():
+    try:
+        import cv2
+    except ImportError as exc:
+        raise ValueError('English contour training requires OpenCV in the training environment.') from exc
+    return cv2
+
+
+def distance_field(record):
+    """Signed Euclidean field for a cropped, metric-scaled glyph on a 240 by 96 canvas."""
     import numpy as np
+    cv2 = _cv2()
     mark = typeset.decode(record)
+    alpha = np.asarray(mark.mask, dtype=np.float32) / 255
+    y, x = np.nonzero(alpha > .33)
+    if not len(x):
+        return None
     scale = min(218 / mark.width, 80 / mark.height)
-    size = tuple(max(1, round(value*scale)) for value in (mark.width, mark.height))
-    box = mark.mask.point(lambda t: 255 if t > 28 else 0).getbbox()
-    tile = mark.mask.crop(box).resize(size, Image.Resampling.LANCZOS)
-    canvas = Image.new('L', (240, 96))
-    canvas.paste(tile, ((240-size[0])//2, (96-size[1])//2))
-    return np.asarray(canvas, dtype=np.float32) / max(1, tile.getextrema()[1])
+    w, h = (max(1, round(v*scale)) for v in (mark.width, mark.height))
+    cropped = alpha[y.min():y.max()+1, x.min():x.max()+1]
+    area = cv2.resize(cropped, (w, h), interpolation=cv2.INTER_CUBIC)
+    left, top = (240-w)//2, (96-h)//2
+    canvas = np.pad(area, ((top, 96-h-top), (left, 240-w-left)))
+    ink = cv2.GaussianBlur(canvas, (0, 0), .78)
+    inner = (ink > .415).astype('uint8')
+    if not inner.any():
+        return None
+    def dist(mask):
+        return cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+    sdf = dist(inner)-dist(1-inner)
+    subpixel = sdf-.5*np.sign(sdf)+.38*(ink-inner)
+    return np.clip(cv2.GaussianBlur(subpixel, (0, 0), .78)/4, -1., 1.)
 
 
-def _fields(rows):
-    """Truncated signed Chebyshev distance, plus a subpixel edge adjustment."""
-    import numpy as np
-    import torch
-    import torch.nn.functional as F
-    gray = torch.from_numpy(np.stack([_canvas(record) for _, record in rows]))[:, None]
-    inside = (gray > .43).float()
-    sign = 2*inside - 1
-    distance = .5*sign + .4*(gray-inside)
-    region = sign
-    for _ in range(4):
-        high = F.max_pool2d(region, 3, 1, 1)
-        low = -F.max_pool2d(-region, 3, 1, 1)
-        region = high.clamp(max=0) + low.clamp(min=0)
-        distance = distance + region
-    return F.avg_pool2d(distance/4, 3, 1, 1, count_include_pad=False).clamp(-1, 1)
-
-
-def _decoder():
-    from torch import nn
-    return nn.Sequential(
-        nn.Conv2d(6, 32, 3, padding=1), nn.PixelShuffle(2), nn.SiLU(),
-        nn.Conv2d(8, 16, 3, padding=1), nn.PixelShuffle(2), nn.SiLU(),
-        nn.Conv2d(4, 1, 3, padding=1, padding_mode='replicate'))
-
-
-def _train(target):
+def network(count):
     import torch
     from torch import nn
-    decoder = _decoder().to(target.device)
-    codes = nn.Parameter(torch.randn(len(target), 6, 24, 60, device=target.device)*.03)
-    opt = torch.optim.AdamW([dict(params=[codes], lr=.065),
-                             dict(params=decoder.parameters(), lr=.006)], weight_decay=.0001)
-    epochs = 80
-    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs, eta_min=.0003)
-    for _ in range(epochs):
-        for ids in torch.randperm(len(target), device=target.device).split(16):
+    class Latin(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.code = nn.Parameter(torch.randn(count, *CODE_SHAPE)*.08)
+            self.decode = nn.Sequential(
+                nn.Conv2d(12, 40, 3, padding=1), nn.SiLU(),
+                nn.Conv2d(40, 96, 3, padding=1), nn.PixelShuffle(2), nn.SiLU(),
+                nn.Conv2d(24, 64, 3, padding=1), nn.PixelShuffle(2), nn.SiLU(),
+                nn.Conv2d(16, 32, 3, padding=1), nn.PixelShuffle(2), nn.SiLU(),
+                nn.Conv2d(8, 1, 5, padding=2, padding_mode='replicate'))
+
+        def forward(self, index):
+            return self.decode(self.code[index])
+    return Latin()
+
+
+def loss(pred, field):
+    weight = 1. + 5.*(1.-field.abs())
+    fidelity = ((pred-field).square()*weight).mean()
+    smooth = sum(pred.diff(n=2, dim=i).square().mean() for i in (2, 3))
+    return fidelity + CURVATURE*smooth
+
+
+def _train(net, target):
+    import torch
+    opt = torch.optim.AdamW([{'params':[net.code], 'lr':LEARNING_RATES[0]},
+                             {'params':net.decode.parameters(), 'lr':LEARNING_RATES[1]}],
+                            weight_decay=DECAY)
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, EPOCHS, eta_min=ETA_MIN)
+    history = []
+    for _ in range(EPOCHS):
+        total = 0
+        for ids in torch.randperm(len(target), device=target.device).split(BATCH):
             opt.zero_grad(set_to_none=True)
-            pred = decoder(codes[ids])
-            field = target[ids]
-            boundary = 1 + 5*(1-field.abs())
-            fidelity = ((pred-field).square()*boundary).mean()
-            curvature = sum(pred.diff(n=2, dim=i).square().mean() for i in (2, 3))
-            (fidelity + .18*curvature).backward()
-            nn.utils.clip_grad_norm_([codes, *decoder.parameters()], 1., error_if_nonfinite=True)
+            value = loss(net(ids), target[ids])
+            value.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1., error_if_nonfinite=True)
             opt.step()
+            total = total + value.detach()*len(ids)
         schedule.step()
-    with torch.inference_mode():
-        return torch.cat([decoder(block).cpu() for block in codes.split(16)])[:, 0]
+        history.append(float(total/len(target)))
+    return history
 
 
 def _decode(field, metrics):
     import numpy as np
-    signed = field.numpy()
-    if not np.isfinite(signed).all() or signed.max() <= 0:
+    cv2 = _cv2()
+    gray = field.detach().float().cpu().numpy()
+    if not np.isfinite(gray).all() or gray.max() <= 0:
         raise ValueError('English contour did not converge. Check the supplied crops.')
-    yy, xx = np.nonzero(signed > -.015)
-    box = signed[max(0, yy.min()-1):yy.max()+2, max(0, xx.min()-1):xx.max()+2]
-    size = min(498, metrics[0]*3), min(198, metrics[1]*3)
-    enlarged = Image.fromarray(box).resize(size, Image.Resampling.BICUBIC)
-    alpha = np.clip((np.asarray(enlarged)+.015)*12+.5, 0, 1)
-    tile = Image.fromarray(np.rint(255*alpha).astype(np.uint8))
-    return pack(tile, metrics)
+    dims = min(498, metrics[0]*3), min(198, metrics[1]*3)
+    ink = cv2.GaussianBlur(gray, (0, 0), .63)
+    y, x = np.nonzero(ink > -.018)
+    if not len(x):
+        raise ValueError('Empty English contour.')
+    box = ink[max(0,y.min()-1):y.max()+2, max(0,x.min()-1):x.max()+2]
+    smooth = cv2.resize(box, dims, interpolation=cv2.INTER_CUBIC)
+    alpha = np.clip((smooth+.015)*12+.5, 0, 1)
+    return pack(Image.fromarray(np.rint(255*alpha).astype(np.uint8)), metrics)
+
+
+def _export(model, labels):
+    import torch
+    decoded = {}
+    with torch.inference_mode():
+        for offset in range(0, len(labels), BATCH):
+            end = min(len(labels), offset+BATCH)
+            result = model(torch.arange(offset, end, device=model.code.device)).cpu()
+            for field, (key, dims) in zip(result[:, 0], labels[offset:end], strict=True):
+                decoded[key] = [*decoded.get(key, []), _decode(field, dims)]
+    return profiles.checked(decoded)
 
 
 def fit(rows, device):
-    """Bound working memory by fitting independent groups of up to 192 samples."""
-    decoded = {}
-    for start in range(0, len(rows), 192):
-        block = rows[start:start+192]
-        predictions = _train(_fields(block).to(device))
-        for field, (key, record) in zip(predictions, block, strict=True):
-            generated = _decode(field, record['metrics'])
-            decoded[key] = [*decoded.get(key, []), generated]
-    return profiles.checked(decoded)
+    """Jointly fit all usable records. Caller isolates the CPU and selected CUDA RNG."""
+    import numpy as np
+    import torch
+    prepared = [(key, entry['metrics'], field) for key, entry in rows
+                if (field := distance_field(entry)) is not None]
+    if not prepared:
+        return {}, None
+    labels = [(key, metrics) for key, metrics, _ in prepared]
+    target = torch.from_numpy(np.stack([v for _, _, v in prepared])[:, None])
+    torch.random.default_generator.manual_seed(SEED)
+    if device == 'cuda':
+        torch.cuda.manual_seed(SEED)
+    net = network(len(labels)).to(device)
+    history = _train(net, target.to(device))
+    # The reviewed reconstruction uses a freshly initialized CPU decoder with the fitted weights.
+    restored = network(len(labels))
+    restored.load_state_dict({k:v.detach().cpu() for k,v in net.state_dict().items()})
+    decoded = _export(restored.eval(), labels)
+    report = dict(device=str(net.code.device), export_device='cpu', samples=len(labels),
+                  seed=SEED, batch=BATCH, epochs=len(history), steps=len(history)*((len(labels)+BATCH-1)//BATCH),
+                  code_shape=list(CODE_SHAPE), parameters=sum(p.numel() for p in net.parameters()),
+                  optimizer='AdamW', lr=list(LEARNING_RATES), weight_decay=DECAY, eta_min=ETA_MIN,
+                  schedule='CosineAnnealingLR', curvature=CURVATURE, opencv=_cv2().__version__,
+                  loss_start=history[0], loss_end=history[-1])
+    return decoded, report

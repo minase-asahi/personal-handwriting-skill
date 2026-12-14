@@ -44,7 +44,10 @@ def templates(model_root):
 
 def targets(tiles, preview):
     if preview is None:
-        return "".join(sorted(tiles, key=lambda c: int((255 - tiles[c]).sum())))
+        chars = sorted(tiles)
+        gray = np.stack([tiles[c] for c in chars]).astype('float32') / 255
+        order = np.argsort((1. - gray).sum(axis=(1, 2)), kind='stable')
+        return ''.join(chars[i] for i in order)
     text = "".join(dict.fromkeys(c for c in preview if not c.isspace()))
     unknown = "".join(c for c in text if c not in tiles)
     if unknown or not 1 <= len(text) <= 96:
@@ -79,7 +82,10 @@ def read_gray(path):
             raise ValueError("Expected a single cropped character")
         rgba = image.convert("RGBA")
         gray = Image.alpha_composite(Image.new("RGBA",image.size,"white"),rgba).convert("L")
-    if gray.size != (64,64):
+    if gray.size == (128,128):
+        # Canonical training tiles already include their margins.
+        gray = gray.resize((64,64), Image.Resampling.LANCZOS)
+    elif gray.size != (64,64):
         mask = gray.point(lambda p: 255 if p < 143 else 0)
         gray = ImageOps.pad(gray.crop(mask.getbbox()), (54,54), color=255)
         gray = ImageOps.expand(gray, 5, 255)
@@ -117,7 +123,8 @@ def references(folder):
     selected = usable_samples(folder)
     if not selected:
         raise ValueError("需要清晰的单字 PNG，请使用汉字或 Unicode 码位作为文件名。")
-    return (np.stack(tuple(selected.values())) * .88 + .12).astype("float32")
+    order = sorted(selected, key=lambda c: hashlib.sha256(('train300|' + c).encode()).digest())
+    return (np.stack([selected[c] for c in order]) * .88 + .12).astype("float32")
 
 
 def encode(seq):
@@ -144,7 +151,7 @@ def collect(chars, predict, batch):
     if not 1 <= batch <= 32:
         raise ValueError("Batch must be in 1–32")
     records = {}
-    for size, limit in ((batch,120),(min(8,batch),180),(1,240)):
+    for size, limit in ((batch,120),(min(3,batch),180),(1,240)):
         todo = "".join(c for c in chars if c not in records)
         for start in range(0,len(todo),size):
             group = todo[start:start+size]

@@ -11,6 +11,7 @@ import venv
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent / 'requirements.txt'
 TORCH = ['torch==2.13.0', 'torchvision==0.28.0']
+TRAINING = ['einops==0.8.1', 'opencv-python-headless==4.13.0.92']
 PROBE = """import importlib.metadata as metadata,sys
 for pin in sys.argv[1:]:
     name, version = pin.split('==')
@@ -19,7 +20,7 @@ for pin in sys.argv[1:]:
 import PIL,numpy,lxml.etree,pypdf
 """
 ACCELERATOR = """
-import torch,torchvision,einops
+import torch,torchvision,einops,cv2
 if {gpu}:
     torch.ones(1,device='cuda').add_(1).cpu()
 """
@@ -85,7 +86,7 @@ def environment(model, device):
         raise ValueError('请用 Python 3.11 或 3.12 启动。')
     base = [s.strip() for s in BASE.read_text(encoding='utf8').splitlines()
             if s.strip() and not s.lstrip().startswith('#')]
-    pins = base + (TORCH + ['einops==0.8.1'] if model else [])
+    pins = base + (TORCH + TRAINING if model else [])
     # Reuse an already compatible interpreter, including an existing CUDA venv.
     if model and device != 'cpu' and ready(sys.executable, pins, True, True):
         return Path(sys.executable)
@@ -106,7 +107,7 @@ def environment(model, device):
     if ready(python, pins, model, gpu):
         return python
     print(f"Preparing {kind} environment in {folder}", file=sys.stderr, flush=True)
-    install(python, '-r', str(BASE), *(['einops==0.8.1'] if model else []))
+    install(python, '-r', str(BASE), *(TRAINING if model else []))
     if model:
         index = [] if sys.platform == 'darwin' else [
             '--index-url', 'https://download.pytorch.org/whl/' + kind]

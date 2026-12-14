@@ -15,10 +15,94 @@ def _ingest_text(data):
     raise ValueError('无法识别文本编码，请另存为 UTF-8 后再试。')
 
 
+# Keep the contents of math and code out of prose transformations. Markdown
+# is not a math parser: preserve ambiguous notation instead of guessing.
+_INLINE = re.compile(r'\\[([]|\\.|``*|\$\$?')
+_FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
+_PREFIX = re.compile(r'^ {0,3}(#{1,6}|>|[-*+])[ \t]+')
+_EMPHASIS = re.compile(r'(?<![A-Za-z0-9_])(\*\*|__|~~)(?=\S)(.{0,511}?\S)\1(?![A-Za-z0-9_])')
+
+
+def _markdown_prose(line):
+    line = re.sub(r'\[([^\[\]]+)\]\([^()]*\)', r'\1', line)
+    prefix = _PREFIX.match(line)
+    if prefix:
+        body = line[prefix.end():]
+        # A sign, comparison or product can resemble a list or quotation.
+        operand = re.match(r'[\x00\d.([{\\$±√π∞]|\*\*\d|[A-Za-zΑ-ω](?![A-Za-z])', body)
+        if prefix[1].startswith('#') or not operand:
+            line = body
+
+    def emphasis(match):
+        # A spaced exponent like x **2 + y** 2 must retain both operators.
+        if match[1] == '**' and match[2][0].isdigit() and re.compile(r'\s+\d').match(line, match.end()):
+            return match[0]
+        return match[2]
+
+    return _EMPHASIS.sub(emphasis, line)
+
+
+def _markdown_inline(line):
+    protected = []
+    parts = []
+    pos = 0
+    while match := _INLINE.search(line, pos):
+        parts.append(line[pos:match.start()])
+        start = match[0]
+        pos = match.end()
+        end = {r'\(': r'\)', r'\[': r'\]'}.get(start, start)
+        if start.startswith('\\') and start == end:
+            parts.append(start)
+            continue
+        close = line.find(end, pos)
+        # Index the placeholder so removing a link target cannot shift another token.
+        parts.append(f'\x00{len(protected)}\x00')
+        if close < 0:
+            # Preserve the rest of an ambiguous or unfinished expression.
+            protected.append(line[match.start():])
+            pos = len(line)
+            break
+        stop = close + len(end)
+        protected.append(line[pos:close] if start[0] == '`' else line[match.start():stop])
+        pos = stop
+    parts.append(line[pos:])
+    prose = _markdown_prose(''.join(parts))
+    return re.sub(r'\x00(\d+)\x00', lambda m: protected[int(m[1])], prose)
+
+
 def _ingest_markdown(text):
-    text = re.sub(r'(?m)^ {0,3}(?:#{1,6}|>|[-*+])[ \t]+', '', text)
-    text = re.sub(r'\[([^\]\n]+)\]\([^\n)]*\)', r'\1', text)
-    return re.sub(r'(\*\*|__|~~|\x60)([^\n]*?)\1', r'\2', text)
+    if '\x00' in text:
+        raise ValueError('正文含不支持的控制符。')
+    output = []
+    fence = display = None
+    for line in text.split('\n'):
+        stripped = line.strip()
+        marker = _FENCE.match(line)
+        if fence:
+            if marker and not marker[2].strip() and marker[1].startswith(fence):
+                fence = None
+            else:
+                output.append(line)
+        elif display:
+            output.append(line)
+            if display in line:
+                display = None
+        elif marker and marker[1] in marker[2]:
+            output.append(_markdown_inline(line))
+        elif marker:
+            fence = marker[1]
+            # Only discard an ordinary language tag, never an expression.
+            if not re.fullmatch(r'[\w.+#-]*', marker[2].strip()):
+                output.append(line)
+        elif line.startswith(('    ', '\t')):
+            output.append(line)
+        elif stripped.startswith(('$$', r'\[')):
+            close = '$$' if stripped.startswith('$$') else r'\]'
+            display = None if close in stripped[2:] else close
+            output.append(line)
+        else:
+            output.append(_markdown_inline(line))
+    return '\n'.join(output)
 
 
 def _ingest_word_xml(data):

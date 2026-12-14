@@ -13,9 +13,9 @@ description: 从授权笔迹照片识别切字，自动安装依赖、下载校�
 
 1. 从用户指定的仓库获取完整目录，使用本目录下的脚本，勿只下载本文件。以本地项目文件夹为起点时，将公开代码放入独立子目录，与照片分开，保留用户已有文件和本地改动。优先使用 Python 3.11/3.12，必要时用已有的 uv 获取兼容 Python。所有照片、标注、候选、模型和输出都放在公开仓库外。已明确授权新建私库时，用 GitHub CLI 确认 github.com 当前个人登录和目标库名。若同名库已存在，询问新名字，不修改或替换原库。登录或权限不足先完成不受影响的工作，别索要令牌。
 2. 本地首次建库先执行 `python -B scripts/bootstrap.py workspace --root PROJECT`。PROJECT 是用户指定的照片目录。若仅授权部分图片，先将授权样本单独放在私有项目中，不扫描未授权目录。根据[项目清单和采集格式](references/workflow.md)逐页准备标注，排除姓名、签名、号码、印刷字和涂改。用同一 workspace 命令追加 `--capture 编号`，对照原图检查整张 review.png 后才可 `--approve 编号`。误切就改标注重采，优先选清晰、结构多样的字。确实无法使用才 `--skip 编号 --reason 原因码`。达到参考字上限后继续核对其余照片，不另建散落的中间目录。
-3. 清单 ready 后执行 `python -B scripts/bootstrap.py onboard --project PROJECT`。核对每页入选数和跳过原因。附件可在独立私有目录使用同一流程。接续已有手动采集目录可用 `onboard --capture CAP1 --capture CAP2 --out NEW`，先逐一核实没有遗漏。按[模型说明](references/sdt.md)由入口自动准备依赖、下载校验并缓存模型、优先用 CUDA 推理、训练笔画与混排模型、验证完整性、输出样张。自动适配批次。下载中断后复用已核对的采集目录和原缓存，优先使用内置的 GitHub Releases 下载和校验流程，不重复切字。跨页最多选 300 个不同的合格汉字，按实际数量训练，不重复凑数，也不要求补满。SDT 基础权重保持冻结，另训轻量模型。缺少可用汉字时只保存局部字库并试写，跳过训练和自动部署。明确需要原始字形优先时才使用 `--mode ink`。不得用部分字库冒充完成。
-4. 如果首次请求已授权本人当前账号、新建指定私库、上传代码和成品字库，给第 3 步同一命令加 `--create-private OWNER/REPO`，OWNER 取已核实的登录名，REPO 用用户指定名称。程序预演后按摘要写入并复查。无上传授权就省略该参数。已经存在的仓库不能自动改用更新模式。若登录、网络或权限使部署未完成，保留已生成的 profile，核对远端状态后按[部署步骤](references/workflow.md)仅续做 deploy。不要重新推理。
-5. 打开 proof.files 核对清晰度，在对话展示 PNG。如用户另给正文，用新 profile 继续出图。报告总页数、通过页数、跳过原因、实际参考字数与来源页数、training.han.train_count、实际设备和正文命中率。区分模型字形、亲笔、通用字符。按 sample_counts 报告数字（10 个）、大小写字母（52 个）、英文整词和符号，均不占汉字名额。区分实际训练和推理补全，按 training.missing_digits 和 missing_letters 标明缺样，不强求补写。只有 deployment.applied 为真且已核实远端时才发私库链接和提交号。给出可直接复制的日常口令「从我的 GitHub 私库 OWNER/REPO 读取 .agents/skills/personal-handwriting，用我的字写『……』」。配置好私库后，日常只拉取私库，优先用其旁边的 profile，不再安装模型或重新扩字。
+3. 清单 ready 后执行 `python -B scripts/bootstrap.py onboard --project PROJECT`。核对每页入选数和跳过原因。附件可在独立私有目录使用同一流程。接续已有手动采集目录可用 `onboard --capture CAP1 --capture CAP2 --out NEW`，先逐一核实没有遗漏。按[模型说明](references/sdt.md)由入口自动准备依赖、下载校验并缓存模型、优先用 CUDA 推理、训练笔画与混排模型、验证完整性、输出样张。显存不足时只自动缩小 SDT 推理批次。下载中断后复用已核对的采集目录和原缓存，优先使用内置的 GitHub Releases 下载和校验流程，不重复切字。跨页最多选 300 个不同的合格汉字，按实际数量训练，不重复凑数，也不要求补满。冻结 SDT 权重。汉字适配器训练 40 轮，每批 12 个，种子 1300。额外合格字最多留 24 个验证、40 个测试，不能从 300 个训练名额内扣。按验证均分选最佳轮，无验证字用最后一轮。混排在 CPU 上训练 8 轮，每批 32 个，种子 143。英文轮廓 120 轮，每批 18 个，种子 14781。缺少相应样本时跳过该项。缺少可用汉字时只保存局部字库并试写，跳过训练和自动部署。明确需要原始字形优先时才使用 `--mode ink`，此时仍用 SDT 扩字，跳过适配训练。不得用部分字库冒充完成。
+4. 如果首次请求已授权本人当前账号、新建指定私库、上传代码和成品字库，给第 3 步同一命令加 `--create-private OWNER/REPO`，OWNER 取已核实的登录名，REPO 用用户指定名称。程序预演后按摘要写入并复查。成品库含无序的训练单字集合和可读的整词拼写，先排除敏感内容。无上传授权就省略该参数。已经存在的仓库不能自动改用更新模式。若登录、网络或权限使部署未完成，保留已生成的 profile，核对远端状态后按[部署步骤](references/workflow.md)仅续做 deploy。不要重新推理。
+5. 打开 proof.files 核对清晰度，在对话展示 PNG。如用户另给正文，用新 profile 继续出图。读取运行目录的 report.json，报告总页数、通过页数、跳过原因、实际参考字数与来源页数、训练/验证/测试字数、最佳轮次和设备。training.skipped 时说明原因。按 pages 和 variants 分开报告单页舍弃和合并去重，检查 unmodeled。区分模型字形、亲笔、通用字符。按 sample_counts 报告数字（10 个）、大小写字母（52 个）、英文整词和符号，均不占汉字名额。区分实际训练和推理补全，有训练记录时按 training.mixed 和 training.missing_digits、training.missing_letters 说明实际参与量和缺样，不强求补写。正文来源按 render 返回的 character_sources 统计。sample_rate 按非空白字符位置计算，精确整词按词长、组词按各字母计。遇到未知训练记录报告 unknown_characters，不能把样张命中率当正文命中率或相似度。只有 deployment.applied 为真且已核实远端时才发私库链接和提交号。给出可直接复制的日常口令「从我的 GitHub 私库 OWNER/REPO 读取 .agents/skills/personal-handwriting，用我的字写『……』」。配置好私库后，日常只拉取私库，优先用其旁边的 profile，不再安装模型或重新扩字。
 
 ## 找到字库
 
@@ -23,16 +23,16 @@ description: 从授权笔迹照片识别切字，自动安装依赖、下载校�
 
 - 能读到个人字库且用户只要出图，直接走下方出图流程。只查当前项目、用户明确指向的字库或已授权私库。存在多个书写者时问清用哪一位。
 - 首次建库或补充样本时，阅读 [建库、补样与迁移](references/workflow.md)。有正文还没有样本时先发补写表。有样本时按照片逐行转写、逐字标框或使用对应的补写表 JSON，用 `capture` 生成候选字形。代理对照原图检查整张核对图后再入库。剔除涂改、漏笔、误切、签名和个人信息，不猜字。兼容的旧版字库可用 `build --from-skill` 迁移。
-- 要纠错时，核对受影响的全部字，尤其是漏字位置前后的标点。模型版补样应把旧采集和新采集一起交给 onboard 重新生成，避免叠上原图。亲笔版用 `build --extend OLD --ink INK --replace 秋` 替换旧写法，删除错误样本用 `--remove`。普通补样保留旧写法。试写通过且用户希望本机记住时才用 `use --profile NEW`，再用 `doctor` 验证实际路径。
+- 要纠错时，核对受影响的全部字，尤其是漏字位置前后的标点。模型版补样应把旧采集和新采集一起交给 onboard 重新生成，避免叠上原图。亲笔版用 `build --extend OLD --ink INK --replace 秋 --out NEW` 替换旧写法，删除错误亲笔样本用 `build --extend OLD --remove 秋 --out NEW`。亲笔版普通补样保留旧写法。试写通过且用户希望本机记住时才用 `use --profile NEW`，再用 `doctor` 验证实际路径。
 - 要跨设备复用时，按 [私有部署与验收](references/workflow.md) 执行 `deploy` 预演、授权和提交。用户明确要同步已核对的亲笔小字库时才加 `--allow-partial`，说明覆盖范围。未经授权不得上传。只为日常出图时不修改远端。
 - 要分享通用 Skill 时用 `package`，不要把整个工作目录或私库打包。
 
 ## 缺字和首次采样
 
 1. 先保存原文并执行 `check --input draft.txt --grid new-grid`。有指定字库加 `--profile DIR`，从零采样用 `--blank`。纯英文或数字首次采样加 `--personal`。退出码 2 时读取 JSON。路径或校验失败先修复，不能换用其他人的字库。
-2. 按 `unrenderable` 说明无法出图的字。直接在聊天中列出少量缺字，附 `sheets` 中的 PNG 和 PDF。告知用户可在白纸上按顺序各写一次，或填表后拍整页。保留 `specs` 用于回收，不要求用户处理 JSON。若有 `fallback_labels` 务必给出对应原字。若有 `remaining`，本批完成后重新检查。仅查缺少亲笔写法时用 `--personal`，其 `missing` 包括仍然可以排出的通用字和模型字。
-3. 已有授权样本可先查找缺字。字表外的 `handwrite_required` 需要采集。有较多 `sdt_candidates` 且用户愿意使用模型时，按 [SDT 扩字](references/sdt.md) 检查环境和 最多 300 张不同汉字的单字参考，按已授权的范围扩字并试写未见汉字。候选资格不保证本机已能推理。
-4. 核对后用 `build` 建新版本，有旧库用 `--extend OLD`。用新版本复查同一份正文，缺字归零后继续原任务。不得擅自省略、换字、混入印刷体或用其他生图工具仿写。用户明确选节选时只排完整且已覆盖的段落。
+2. 按 `unrenderable` 说明无法出图的字。直接在聊天中列出少量缺字，附 `sheets` 中的 PNG 和 PDF。告知用户可在白纸上按顺序各写一次，或填表后拍整页。保留 `specs` 用于回收，不要求用户处理 JSON。若有 `fallback_labels` 务必给出对应原字。若有 `remaining`，本批完成后重新检查。`--personal` 的 missing 只列既无保留的亲笔字形又无单字训练证据的字符，旧库未知项见 unknown_training。整词训练不能代替单字采集。仅查原始字形时用 `--direct-only`。两种检查都可能列出能排出的字。
+3. 已有授权样本可先查找缺字。字表外的 `handwrite_required` 需要采集。有较多 `sdt_candidates` 且用户愿意使用模型时，按 [SDT 扩字](references/sdt.md) 检查环境和最多 300 张不同汉字的单字参考，按已授权的范围扩字并试写未见汉字。候选资格不保证本机已能推理。
+4. 新亲笔小库用 `build --ink CAP/ink.json --out NEW`，已有亲笔库再加 `--extend OLD`。模型版无法靠重训增加字表外字符。明确同意保留这些亲笔字形后，才可用 `build --extend OLD --ink CAP/ink.json --supplement 棨襜騑 --out NEW`，参数换成实际核对过的缺字。首次或重新建库时给 onboard 传同样的 `--supplement`，须包含对应采集。未授权保留原字时说明限制并保留原文。用新版本复查同一份正文，缺字归零后继续原任务。不得擅自省略、换字、混入印刷体或用其他生图工具仿写。用户明确选节选时只排完整且已覆盖的段落。
 
 ## 建库后在对话里试写
 
@@ -51,6 +51,6 @@ python -B scripts/handwriting.py check --input input.txt --grid new-grid
 python -B scripts/handwriting.py render --input input.txt --out new-output
 ```
 
-- 直接出图遇到缺字时，使用脚本返回的现成补写表。复杂分式、矩阵、图片题和扫描 PDF 先核对可读内容，明确二维结构的限制。
+- 直接出图遇到缺字时，使用脚本返回的现成补写表。Markdown 公式与代码按文本保留运算符。复杂分式、矩阵、图片题和扫描 PDF 先核对可读内容，明确二维结构的限制。
 - 默认短句裁边，长文 A4 分页。可加 `--format a4 --paper ruled --ink blue`，透明层用 `--transparent --paper plain`。脚本只输出 PNG，透明层还没有与背景照片合成。日常出图同样在当前对话展示首张并附原图。
 - 输出到指定位置的新目录。用户未指定时优先沿用其“手写输出”目录，以文档名或时间命名，重名换新序号。云端任务将 PNG 作为当前任务附件交付，能预览时展示。核对页数、开头结尾、高风险数字和公式。链接失效则重新生成并附上新文件。区分本地成功、远端校验、手机实际打开三种结果。

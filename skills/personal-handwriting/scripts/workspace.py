@@ -52,6 +52,8 @@ def _read(file):
     for page in pages:
         if (not isinstance(page, dict) or not isinstance(page.get('name'), str)
                 or type(page.get('revision')) is not int or page['revision'] < 0
+                or any(type(page[k]) is not int or page[k] < 0
+                       for k in ('captured','kept_variants','dropped_variants') if k in page)
                 or page.get('status') not in ('pending', 'review', 'approved', 'skipped')
                 or page['status'] == 'skipped' and page.get('reason') not in REASONS):
             raise ValueError(INVALID)
@@ -150,7 +152,8 @@ def _capture(local, number, page, photo):
     if _hash(photo) != source or _hash(spec, 128 << 10) != spec_hash:
         raise ValueError('照片或标注在采集期间发生了变化，请重新采集。')
     return dict(name=page['name'], revision=revision, status='review', source=source,
-                spec_hash=spec_hash, digest=_snapshot(folder), captured=info['captured'])
+                spec_hash=spec_hash, digest=_snapshot(folder), captured=info['captured'],
+                kept_variants=info['kept_variants'], dropped_variants=info['dropped_variants'])
 
 
 def _change(args, local, number, page):
@@ -173,7 +176,8 @@ def _describe(local, number, page):
         return dict(info, reason=page['reason'])
     if page['status'] in ('review', 'approved'):
         return dict(info, review=str(_folder(local, number, page) / 'review.png'),
-                    captured=page.get('captured'))
+                    captured=page.get('captured'), kept_variants=page.get('kept_variants'),
+                    dropped_variants=page.get('dropped_variants'))
     return info
 
 
@@ -216,16 +220,18 @@ def prepare(args):
                                          runtime=local / 'runtime', pages=pages)))
 
 
-def report_pages(args, refs, summary, sample_counts=None):
-    """Keep the run audit local, separate from the deployable profile."""
-    counts = Counter(p.parent.parent for p in refs.values())
-
-    def count(i, page):
-        return counts[_folder(args.out.parent.parent, i, page)] if page['status'] == 'approved' else 0
-
-    pages = [{'id': i, 'status': p['status'], 'revision': p['revision'],
-              'references': count(i, p), 'reason': p.get('reason') if p['status'] == 'skipped' else None}
-             for i, p in enumerate(args.pages, 1)]
-    with (args.out / 'report.json').open('x', encoding='utf8') as stream:
-        json.dump({'summary': summary, 'pages': pages, 'sample_counts':sample_counts}, stream, indent=2)
+def report_pages(args, selection):
+    """Count reviewed files by page without persisting photo names."""
+    groups = (selection.refs, selection.validation, selection.test) if args.mode == 'model' else (
+        selection.refs, {}, {})
+    counts = [Counter(p.parent.parent for p in group.values()) for group in groups]
+    manual = [dict(status='approved') for _ in selection.inks]
+    folders = iter(ink.parent for ink in selection.inks)
+    pages = []
+    for i, page in enumerate(getattr(args, 'pages', manual), 1):
+        folder = next(folders) if page['status'] == 'approved' else None
+        refs, val, test = (group[folder] for group in counts)
+        fields = ('status','revision','captured','kept_variants','dropped_variants')
+        pages.append(dict({k:page.get(k) for k in fields}, id=i, references=refs, validation=val,
+                          test=test, reason=page.get('reason') if folder is None else None))
     return pages

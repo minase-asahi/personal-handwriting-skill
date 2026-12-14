@@ -1,5 +1,6 @@
 """Learn a small image-supervised pen model over frozen, precomputed SDT paths."""
 import math
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -9,7 +10,11 @@ import sdt
 import stroke
 from runtime import MAX_REFERENCES, usable_han
 
-SEED = 303
+SEED = 1300
+BATCH = 12
+EPOCHS = 40
+VALIDATION_LIMIT = 24
+TEST_LIMIT = 40
 EXPORT_BATCH = 64
 
 
@@ -33,63 +38,148 @@ def _flat(path):
     return lines
 
 
-def _check(refs, generated):
+def _check(refs, generated, validation, test):
+    groups = (refs, validation, test)
+    if not all(isinstance(row, dict) for row in (*groups, generated)):
+        raise ValueError("Expected character dictionaries")
     if not 1 <= len(refs) <= MAX_REFERENCES:
         raise ValueError(f"Use 1–{MAX_REFERENCES} distinct, reviewed Han samples")
-    if not 1 <= len(generated) <= generate_sdt.COUNT or not refs.keys() <= generated.keys():
-        raise ValueError("Training samples must have matching SDT paths")
+    if len(validation) > VALIDATION_LIMIT or len(test) > TEST_LIMIT:
+        raise ValueError("Use at most 24 validation and 40 test samples")
+    keys = refs.keys() | validation.keys() | test.keys()
+    if len(keys) != sum(map(len, groups)):
+        raise ValueError("Training, validation and test characters must be disjoint")
+    if not 1 <= len(generated) <= generate_sdt.COUNT or not keys <= generated.keys():
+        raise ValueError("Every sample must have matching SDT paths")
     if any(not isinstance(k, str) or not usable_han(k) for k in generated):
         raise ValueError("Expected GB2312 Han characters")
 
 
-def _samples(refs, generated, device):
-    keys = sorted(refs)
-    # Keep measured ink thickness for supervision; SDT's thinned inputs lose this signal.
-    gray = np.stack([generate_sdt.read_gray(refs[key]) for key in keys])
-    target = torch.as_tensor(1. - gray[:, None], device=device, dtype=torch.float32)
-    paths = stroke.pack([_flat(generated[key]) for key in keys], device)
-    return paths, target
+def _target(path):
+    if not isinstance(path, Path):
+        raise ValueError("Expected a reviewed sample file")
+    # Reconstruct the original 8-bit intensities before inversion. SDT's thinned
+    # inputs discard the measured ink thickness used here for supervision.
+    gray = np.rint(generate_sdt.read_gray(path) * 255.)
+    return (255. - gray) / 255.
 
 
-def _epoch(net, data, batch, optimizer=None):
+def _datasets(groups, generated, device):
+    # Keep the split order supplied by the selector so seeded shuffles are reproducible.
+    pixels = {key: _target(path) for group in groups for key, path in group.items()}
+    if len({a.tobytes() for a in pixels.values()}) != len(pixels):
+        raise ValueError("Duplicate sample images in the supplied splits")
+
+    def pack(group):
+        if not group:
+            return None
+        values = np.stack([pixels[key] for key in group])
+        paths = stroke.pack([_flat(generated[key]) for key in group], device)
+        return paths, torch.as_tensor(values[:, None], device=device)
+
+    return tuple(map(pack, groups))
+
+
+def _freeze(net):
+    return {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
+
+
+@torch.no_grad()
+def _scores(net, data):
     paths, target = data
-    n = len(target)
-    order = torch.randperm(n) if optimizer is not None else torch.arange(n)
-    total = torch.zeros((), device=target.device)
-    for sample in order.split(batch):
-        indices = sample.to(target.device)
-        vectors = tuple(x[indices] for x in paths)
-        term = stroke.objective(net, vectors, target[indices])
+    def measure(ids):
+        batch = stroke.take(paths, ids)
+        prediction = stroke.ink(*net(batch), batch[1], target.size(-1), batch[-1])
+        return stroke.compare(prediction, target[ids])
+
+    order = torch.arange(len(target), device=target.device)
+    scores = torch.cat([measure(i) for i in order.split(BATCH)]).cpu()
+    if not torch.isfinite(scores).all():
+        raise ValueError("Non-finite overlap scores")
+    return scores
+
+
+def _average(values):
+    return [round(float(x), 6) for x in values.mean(0)]
+
+
+def _epoch(net, data, optimizer=None, first=False):
+    paths, target = data
+    shuffle = torch.randperm if optimizer is not None else torch.arange
+    order = shuffle(len(target), device=target.device)
+    total = torch.zeros(2, device=target.device)
+    for i, ids in enumerate(order.split(BATCH)):
         if optimizer is not None:
             optimizer.zero_grad(set_to_none=True)
+        term = stroke.objective(net, stroke.take(paths, ids), target[ids])
+        grad = term.new_zeros(())
+        if optimizer is not None:
             term.backward()
-            torch.nn.utils.clip_grad_norm_(net.parameters(), .5, error_if_nonfinite=True)
+            grad = torch.nn.utils.clip_grad_norm_(net.parameters(), .5, error_if_nonfinite=True)
             optimizer.step()
-        total = total + term.detach() * len(indices)
-    value = float(total / n)
-    if not math.isfinite(value):
-        raise ValueError("Training produced a non-finite loss")
-    return value
+            if first and i == 0:
+                _check_step(net, target.device)
+        total = total + torch.stack((term.detach(), grad.detach())) * len(ids)
+    loss, norm = (total / len(order)).tolist()
+    if not math.isfinite(loss) or not math.isfinite(norm):
+        raise ValueError("Training produced non-finite statistics")
+    return dict(seen=len(order), loss=loss, grad=norm)
 
 
-def _run(data, device):
-    n = len(data[1])
-    batch = min(n, 12 if device == "cuda" else 8)
-    steps = math.ceil(n / batch)
-    epochs = max(5, min(16, math.ceil(24 / steps)))
-    net = stroke.Pen().to(device)
-    optimizer = torch.optim.AdamW(net.parameters(), lr=.004, weight_decay=.01)
-    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, epochs, eta_min=.00018)
-    with torch.no_grad():
-        before = _epoch(net, data, batch)
-    for _ in range(epochs):
-        _epoch(net, data, batch, optimizer)
-        schedule.step()
-    with torch.no_grad():
-        after = _epoch(net, data, batch)
-    if not torch.isfinite(net.affine).all() or not net.head[-1].weight.detach().abs().sum() > 0:
+def _check_step(net, device):
+    if not net.head[-1].weight.detach().abs().sum().item() > 0:
         raise ValueError("Pen adaptation did not update its weights")
-    report = dict(train_count=n, epochs=epochs, steps=epochs*steps, batch=batch,
+    if device.type == "cuda" and round(torch.cuda.max_memory_allocated(device) / 2**20) > 6144:
+        raise RuntimeError("Training exceeded the 6144 MiB CUDA memory guard")
+
+
+def _train(net, train, validation):
+    optimizer = torch.optim.AdamW(net.parameters(), lr=.004, weight_decay=.01)
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, EPOCHS, eta_min=.00018)
+    before = _average(_scores(net, validation)) if validation else None
+    best, step, chosen, history = -1., EPOCHS, None, []
+    for epoch in range(1, EPOCHS + 1):
+        stats = _epoch(net, train, optimizer, first=epoch == 1)
+        scores = _scores(net, validation) if validation else None
+        metric = float(scores.mean()) if validation else None
+        if validation and metric > best:
+            best, step, chosen = metric, epoch, _freeze(net)
+        history.append(dict(epoch=epoch, **stats, val=_average(scores) if validation else None,
+                            score=metric))
+        schedule.step()
+    if chosen is not None:
+        net.load_state_dict(chosen, strict=True)
+    return dict(val_before=before, val_after=_average(_scores(net, validation)) if validation else None,
+                best_epoch=step, history=history,
+                selection="validation_mean_dice" if validation else "last_epoch_no_validation")
+
+
+def _test_once(net, test):
+    # Evaluate held-out characters only after checkpoint selection. Compare the
+    # same frozen SDT trajectories before and after fitting the pen model.
+    baseline = stroke.Pen().to(test[1].device)
+    frozen, adapted = _scores(baseline, test), _scores(net, test)
+    return dict(frozen=_average(frozen), adapted=_average(adapted),
+                wins_vs_frozen=int((adapted.mean(1) > frozen.mean(1)).sum()))
+
+
+def _run(train, validation, test, device):
+    net = stroke.Pen().to(device)
+    start = _freeze(net)
+    with torch.no_grad():
+        before = _epoch(net, train)["loss"]
+    result = _train(net, train, validation)
+    delta = sum((v - start[k]).square().sum().item() for k, v in _freeze(net).items()) ** .5
+    if not math.isfinite(delta) or delta <= 0:
+        raise ValueError("Invalid pen checkpoint update")
+    with torch.no_grad():
+        after = _epoch(net, train)["loss"]
+    n = len(train[1])
+    steps = math.ceil(n / BATCH)
+    report = dict(**result, train_count=n, validation_count=len(validation[1]) if validation else 0,
+                  test_count=len(test[1]) if test else 0, test=_test_once(net, test) if test else None,
+                  epochs=EPOCHS, seed=SEED, steps_per_epoch=steps, steps=EPOCHS*steps, batch=BATCH,
+                  params=sum(p.numel() for p in net.parameters()), delta_l2=delta,
                   device=device, loss_before=before, loss_after=after)
     return net.eval(), report
 
@@ -128,14 +218,21 @@ def _export(net, generated, device):
     return fixed, rich
 
 
-def fit(refs, generated, device="auto"):
-    """Fit every selected key once per epoch. Return data only, never photos or checkpoints."""
-    _check(refs, generated)
+def fit(refs, generated, device="auto", *, validation=None, test=None):
+    """Fit only refs. Validation chooses the checkpoint, test measures unseen overlap once."""
+    validation = {} if validation is None else validation
+    test = {} if test is None else test
+    _check(refs, generated, validation, test)
     device = _device(device)
-    data = _samples(refs, generated, device)
-    # All randomness happens on CPU for initialization and shuffling.
-    with torch.random.fork_rng(devices=[]):
+    cuda = device == "cuda"
+    if cuda:
+        torch.cuda.reset_peak_memory_stats()
+    data = _datasets((refs, validation, test), generated, device)
+    with torch.random.fork_rng(devices=[torch.cuda.current_device()] if cuda else []):
         torch.random.default_generator.manual_seed(SEED)
-        net, report = _run(data, device)
-    fixed, rich = _export(net, generated, device)
+        if cuda:
+            torch.cuda.manual_seed(SEED)
+        net, report = _run(*data, device)
+    # Match the accepted CPU export path even when the adapter was fit on CUDA.
+    fixed, rich = _export(net.cpu(), generated, "cpu")
     return fixed, rich, report

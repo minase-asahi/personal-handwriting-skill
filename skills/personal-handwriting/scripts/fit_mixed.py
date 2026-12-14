@@ -1,4 +1,5 @@
 """Fit non-Han ink in memory. Inference uses only generic masks and fitted weights."""
+import random
 import re
 import string
 
@@ -6,6 +7,10 @@ from PIL import Image
 import fit_latin
 import profiles
 import typeset
+
+
+SEED, EPOCHS, BATCH = 143, 8, 32
+LR, DECAY = .003, .02
 
 
 def usable(entry):
@@ -72,34 +77,45 @@ def _warp(source, controls):
     return ink + .9*local[:, 2:3]*ink*(1-ink), delta
 
 
-def _loss(pred, delta, target):
+def _similarity(pred, target):
     import torch.nn.functional as F
     def overlap(size):
         p, q = (F.avg_pool2d(v, size) for v in (pred, target))
-        denom = (p.square() + q.square()).sum((1, 2, 3)) + 1e-7
-        return ((2*p*q).sum((1, 2, 3))/denom).mean()
-    dice = .2*overlap(1) + .4*overlap(3) + .4*overlap(6)
-    smooth = sum(delta.diff(dim=i).square().mean() for i in (2, 3))
-    return 1-dice + 1.15*delta.square().mean() + 22*smooth
+        return (2*p*q).sum((1, 2, 3))/((p.square()+q.square()).sum((1, 2, 3))+1e-7)
+    return .2*overlap(1) + .4*overlap(3) + .4*overlap(6)
 
 
-def _train(pairs, standard, device):
+def _loss(pred, delta, target):
+    smooth = delta.diff(dim=2).square().mean()+delta.diff(dim=3).square().mean()
+    return 1-_similarity(pred, target).mean()+1.15*delta.square().mean()+22*smooth
+
+
+def _train(samples, held):
     import torch
-    net = _network().to(device)
-    opt = torch.optim.AdamW(net.parameters(), lr=.003, weight_decay=.02)
-    inputs = {k:_canonical(standard[k][0]) for k in {key for key, _ in pairs}}
-    targets = [_canonical(record) for _, record in pairs]
-    for _ in range(8):
-        for indices in torch.randperm(len(pairs)).split(32):
-            ids = indices.tolist()
-            x = torch.stack([inputs[pairs[i][0]] for i in ids]).to(device)
-            y = torch.stack([targets[i] for i in ids]).to(device)
+    keys, x, y = samples
+    torch.random.default_generator.manual_seed(SEED)
+    mask = torch.tensor([k in held for k in keys])
+    ids = torch.where(~mask)[0]
+    model = _network()
+    opt = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=DECAY)
+    def score():
+        with torch.no_grad():
+            scores = torch.cat([_similarity(_warp(a, model(a))[0], b)
+                                for a,b in zip(x.split(256), y.split(256), strict=True)])
+        return float(scores[~mask].mean()), float(scores[mask].mean()) if held else None
+    before, initial = score()
+    for _ in range(EPOCHS):
+        for group in ids[torch.randperm(len(ids))].split(BATCH):
             opt.zero_grad(set_to_none=True)
-            pred, delta = _warp(x, net(x))
-            _loss(pred, delta, y).backward()
-            torch.nn.utils.clip_grad_norm_(net.parameters(), 1., error_if_nonfinite=True)
+            pred, delta = _warp(x[group], model(x[group]))
+            _loss(pred, delta, y[group]).backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
             opt.step()
-    return net.eval().cpu()
+    after, final = score()
+    return model.eval(), dict(fit_keys=len(set(keys)-held), holdout_keys=len(held),
+                              samples=len(ids), before_fit=before, after_fit=after,
+                              before_holdout=initial, after_holdout=final,
+                              epochs=EPOCHS, steps=EPOCHS*((len(ids)+BATCH-1)//BATCH))
 
 
 def _render(model, record):
@@ -130,39 +146,107 @@ def _verify(output, inks):
     return profiles.checked(output)
 
 
+def _export(model, standard):
+    import torch
+    with torch.inference_mode():
+        return {k:[_render(model, rows[0])] for k,rows in standard.items() if len(k)==1}
+
+
+def _checks(out, standard):
+    import numpy as np
+    ratios = []
+    for key, records in out.items():
+        ref = typeset.decode(standard[key][0])
+        mark = typeset.decode(records[0])
+        if mark.mask.size != ref.mask.size or records[0]['metrics'] != standard[key][0]['metrics']:
+            raise ValueError('Unexpected layout change in fitted glyph.')
+        if mark.mask.tobytes() == ref.mask.tobytes():
+            raise ValueError('Unchanged mixed glyph after training.')
+        ratio = float(np.asarray(mark.mask).sum()/np.asarray(ref.mask).sum())
+        if not .65 <= ratio <= 1.5 or mark.mask.getextrema()[1] < 100:
+            raise ValueError('Fitted ink too weak or distorted. Review the mixed samples.')
+        ratios.append(ratio)
+    return dict(changed=len(ratios), min_mass=min(ratios), max_mass=max(ratios))
+
+
+def _validate(samples, standard, unique):
+    """Hold out entire keys, then measure exported contours using up to five folds."""
+    import torch
+    if len(unique) < 2:
+        return None, None
+    held = frozenset(random.Random(SEED).sample(unique, (len(unique)+4)//5))
+    _, evaluation = _train(samples, held)
+    keys, x, y = samples
+    count = min(5, len(unique))
+    folds, exported = [], {}
+    for i in range(count):
+        group = unique[i::count]
+        model, detail = _train(samples, frozenset(group))
+        output = _export(model, {k:standard[k] for k in group})
+        projected = {k:_canonical(rows[0]) for k, rows in output.items()}
+        exported = exported | projected
+        selected = [j for j,k in enumerate(keys) if k in projected]
+        pred = torch.stack([projected[keys[j]] for j in selected])
+        folds.append(detail | dict(exported=float(_similarity(pred, y[selected]).mean())))
+    baseline = _similarity(x, y)
+    score = _similarity(torch.stack([exported[k] for k in keys]), y)
+    return evaluation, dict(folds=folds, samples=len(keys), baseline=float(baseline.mean()),
+                            exported=float(score.mean()), improved=int((score>baseline).sum()))
+
+
+def _transfer(pairs, standard):
+    import torch
+    if not pairs:
+        return {}, None
+    keys = tuple(k for k,_ in pairs)
+    unique = sorted(set(keys))
+    inputs = {k:_canonical(standard[k][0]) for k in unique}
+    samples = (keys, torch.stack([inputs[k] for k in keys]),
+               torch.stack([_canonical(r) for _,r in pairs]))
+    evaluation, cv = _validate(samples, standard, unique)
+    net, final = _train(samples, frozenset())
+    restored = _network()
+    restored.load_state_dict(net.state_dict())
+    out = _export(restored.eval(), standard)
+    report = dict(seed=SEED, batch=BATCH, epochs=EPOCHS, device=str(next(net.parameters()).device),
+                  threads=torch.get_num_threads(), parameters=sum(p.numel() for p in net.parameters()),
+                  optimizer='AdamW', lr=LR, weight_decay=DECAY, evaluation=evaluation, cv=cv,
+                  metric='aligned multiscale soft Dice', final=final, checks=_checks(out, standard))
+    return out, report
+
+
 def _fit(pairs, latin, standard, device):
     import torch
-    if device == 'cuda' and not torch.cuda.is_available():
-        raise ValueError('CUDA requested but not available.')
+    cuda = bool(latin) and device == 'cuda'
+    if cuda and not torch.cuda.is_available():
+        raise ValueError('CUDA requested for English training but not available.')
     threads = torch.get_num_threads()
     try:
-        torch.set_num_threads(min(threads, 2))
-        with torch.random.fork_rng(devices=[] if device=='cpu' else [torch.cuda.current_device()]):
-            torch.random.default_generator.manual_seed(143)
-            if device == 'cuda':
-                torch.cuda.manual_seed(143)
-            model = _train(pairs, standard, device) if pairs else None
-            with torch.inference_mode():
-                transferred = {c:[_render(model, records[0])] for c, records in standard.items()
-                               if model is not None and len(c)==1}
-            english = fit_latin.fit(latin, device)
+        torch.set_num_threads(2)
+        with torch.random.fork_rng(devices=[torch.cuda.current_device()] if cuda else []):
+            transferred, transfer = _transfer(pairs, standard)
+            english, contour = fit_latin.fit(latin, device) if latin else ({}, None)
     finally:
         torch.set_num_threads(threads)
-    singles = {k:v for k,v in english.items() if k in string.ascii_letters and len(k)==1}
-    words = {k:v for k,v in english.items() if len(k)>1}
-    return transferred | singles, words
+    return transferred, english, transfer, contour
 
 
 def fit(inks, standard, device):
-    """Return trained symbols, reconstructed words and counts only. No files are read or written."""
+    """Return trained symbols, reconstructed words and aggregate training diagnostics."""
     if device not in ('cpu', 'cuda'):
         raise ValueError('Expected cpu or cuda.')
     pairs, latin, unusable = _inputs(inks, standard)
-    extra, words = _fit(pairs, latin, standard, device) if pairs or latin else ({}, {})
+    transferred, decoded, transfer, english = (_fit(pairs, latin, standard, device)
+                                                if pairs or latin else ({}, {}, None, None))
+    letters = {k:v for k,v in decoded.items() if len(k)==1}
+    words = {k:v for k,v in decoded.items() if len(k)>1}
+    extra = transferred | letters
+    letter_count = sum(map(len, letters.values()))
+    word_count = sum(map(len, words.values()))
+    count = letter_count + word_count
     report = dict(paired_keys=len({k for k,_ in pairs}), paired_samples=len(pairs),
                   digit_samples=sum(k in string.digits for k,_ in pairs),
-                  letter_samples=sum(len(k)==1 for k,_ in latin),
-                  word_samples=sum(len(k)>1 for k,_ in latin),
-                  generated=len(extra), latin_keys=len({k for k,_ in latin}),
-                  latin_samples=len(latin), words=len(words), unusable=unusable)
+                  letter_samples=letter_count, word_samples=word_count, generated=len(extra),
+                  latin_keys=len(letters)+len(words), latin_samples=count, words=len(words),
+                  unusable=unusable+len(latin)-count, transfer=transfer, english=english)
     return _verify(extra, inks), _verify(words, inks), report

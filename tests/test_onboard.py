@@ -245,6 +245,46 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(info['sample_counts']['selected_han'],14)
         self.fetch.assert_called_once()
         self.api.assert_not_called()
+        local = json.loads((self.out / 'report.json').read_bytes())
+        self.assertTrue(local['training']['skipped'])
+        self.assertEqual(local['proof'],info['proof'])
+        self.assertEqual(local['pages'][0]['references'],14)
+        self.assertGreaterEqual(local['variants']['duplicate_variants'],1)
+
+    def test_only_requested_outside_han_is_kept_and_reported(self):
+        def simulate(bank, refs, device):
+            pressure = {c: [[[100,120,15],[800,850,18]]] for c in bank.generated}
+            return (profiles.Bank({},bank.generated,profiles.standard(),pressure,{},frozenset(refs)),
+                    {'han':{'train_count':len(refs),'best_epoch':40}})
+        cap = self.photo('山棨襜a')
+        args = handwriting.parser().parse_args(['onboard','--out',str(self.out),
+                                                '--capture',str(cap),'--supplement','棨'])
+        with patch('adapt.train',side_effect=simulate):
+            info = handwriting.execute(args)
+        self.assertEqual(profiles.read(self.out/'profile').direct.keys(),{'棨'})
+        doc = json.loads((self.out/'report.json').read_bytes())
+        self.assertEqual(doc['training']['han']['train_count'],1)
+        self.assertEqual(doc['unmodeled'],'襜')
+        self.assertEqual(doc['generation'],info['generation'])
+        self.assertEqual(doc['pages'][0]['validation'],0)
+        self.assertFalse((self.out/'profile'/'report.json').exists())
+
+    def test_supplement_never_silently_enables_ink_mode(self):
+        info = self.build('--capture',self.photo('山a'),'--supplement','山')
+        self.assertIn('--supplement',info['error'])
+        self.assertFalse(self.out.exists())
+        self.fetch.assert_not_called()
+
+    def test_model_rejects_identical_images_with_two_labels_before_download(self):
+        # photo() paints exactly the same ink into every box.
+        cap = self.photo('山水')
+        args = handwriting.parser().parse_args(['onboard','--out',str(self.out),'--capture',str(cap)])
+        with patch('adapt.train',side_effect=ValueError('too late')):
+            info = handwriting.execute(args)
+        self.assertIn('山', info['error'])
+        self.assertIn('水', info['error'])
+        self.fetch.assert_not_called()
+        self.assertFalse(self.out.exists())
 
     def test_partial_alphabet_without_han_never_downloads_or_deploys(self):
         info = self.build('--capture', self.photo('aB1+'), '--create-private','owner/new')
@@ -254,6 +294,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(info['sample_counts']['symbols'],1)
         self.assertFalse(info['summary']['complete'])
         self.assertTrue(info['generation']['skipped'])
+        self.assertTrue(json.loads((self.out/'report.json').read_bytes())['training']['skipped'])
         self.assertTrue(Path(info['proof']['files'][0]).is_file())
         self.assertIn('error',info)
         self.fetch.assert_not_called()
@@ -285,6 +326,9 @@ class BuildTests(unittest.TestCase):
             report = json.loads((local / 'runs' / run / 'report.json').read_bytes())
             self.assertEqual([p['references'] for p in report['pages']], [8, 8, 0])
             self.assertEqual(report['pages'][2]['reason'], 'unrelated')
+            self.assertEqual(report['pages'][0]['kept_variants'],8)
+            self.assertEqual(report['pages'][0]['dropped_variants'],0)
+            self.assertTrue(report['training']['skipped'])
             self.assertEqual(report['summary'], info['summary'])
             self.assertEqual(report['sample_counts']['selected_han'],16)
             self.assertNotIn('third.jpg', json.dumps(report))

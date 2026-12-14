@@ -6,7 +6,7 @@ import profiles
 import publish
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ('adapt', 'fit_han', 'stroke', 'fit_mixed', 'fit_latin', 'pressure', 'latin_layout',
+SCRIPTS = ('selection', 'adapt', 'fit_han', 'stroke', 'fit_mixed', 'fit_latin', 'pressure', 'latin_layout',
            'bootstrap', 'onboard', 'resources', 'sdt_fast', 'capture', 'generate_sdt', 'handwriting', 'ingest', 'mixed', 'photo_ops', 'profiles',
            'publish', 'release', 'render', 'runtime', 'sdt', 'sheets', 'typeset', 'workspace')
 CORE = ('__init__.py', 'encoder.py', 'gmm.py', 'model.py', 'transformer.py', 'LICENSE')
@@ -48,7 +48,7 @@ def bundle(profile, out, *, allow_partial=False):
     # Repack masks from decoded pixels. No extraneous user fields, raw input, or metadata.
     reviewed = profiles.Bank(profiles.checked(bank.direct, clean=True), bank.generated,
                              profiles.checked(bank.extra, clean=True), bank.pressure,
-                             profiles.checked(bank.words, clean=True))
+                             profiles.checked(bank.words, clean=True), bank.trained)
     out.mkdir(parents=True, exist_ok=False)
     path = out / publish.PREFIX
     for name, data in public_files():

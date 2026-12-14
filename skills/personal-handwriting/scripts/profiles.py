@@ -1,5 +1,5 @@
 """Immutable, portable handwriting profiles. Only validated glyphs enter a profile."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as updated
 from functools import lru_cache
 import base64
 import gzip
@@ -75,14 +75,21 @@ def checked(data, clean=False):
     return {k: process(v) for k, v in data.items()}
 
 
-def merge(previous, added):
+def _merge_counts(previous, added):
     def variants(key, values):
         combined = values + previous.get(key, [])
         distinct = {row['png']:row for row in reversed(combined)}
-        if len(distinct) > 64:
-            raise ValueError('单字超过 64 种写法，请筛选样本。')
-        return list(reversed(distinct.values()))
-    return previous | {key:variants(key, values) for key, values in added.items()}
+        ordered = list(reversed(distinct.values()))
+        # Prefer recent corrections, retaining a uniform sample of older writing.
+        kept = ordered if len(ordered) <= 64 else [ordered[round(i*(len(ordered)-1)/63)] for i in range(64)]
+        return kept, len(ordered) - len(kept), len(combined) - len(ordered)
+    stats = {k:variants(k,v) for k,v in added.items()}
+    return (previous | {k:v[0] for k,v in stats.items()},
+            sum(v[1] for v in stats.values()), sum(v[2] for v in stats.values()))
+
+
+def merge(previous, added):
+    return _merge_counts(previous, added)[0]
 
 
 @lru_cache(maxsize=1)
@@ -125,6 +132,8 @@ class Bank:
     extra: dict
     pressure: dict = field(default_factory=dict)
     words: dict = field(default_factory=dict)
+    # Only distinct, unordered model keys. No filenames, text, samples or holdouts.
+    trained: frozenset | None = None
 
     @property
     def generic(self):
@@ -140,7 +149,10 @@ class Bank:
         if token in self.words:
             return 'word_model'
         if self.word_layout and latin_layout.eligible(token):
-            return 'letter_model'
+            origins = {self.source(c) for c in token}
+            if origins == {'generic'}:
+                return 'letter_generic'
+            return 'letter_model' if origins == {'supplement'} else 'letter_mixed'
         if token in self.generated:
             return 'sdt'
         narrow = mixed._narrow(token)
@@ -154,7 +166,7 @@ class Bank:
             provenance = self.source(key)
             if provenance == 'word_model':
                 return tuple(typeset.decode(entry) for entry in self.words[key])
-            if provenance == 'letter_model':
+            if provenance in ('letter_model', 'letter_generic', 'letter_mixed'):
                 letters = {ch:options(ch) for ch in dict.fromkeys(key)}
                 return tuple(latin_layout.compose(key, letters, i) for i in range(2))
             if provenance == 'sdt':
@@ -174,7 +186,8 @@ class Bank:
         radii = {'pressure': len(self.pressure)} if self.pressure else {}
         english = ({'model_words': len(self.words), 'word_variants': sum(map(len,self.words.values()))}
                    if self.words else {})
-        return {**radii, **english, 'direct': len(keys), 'words': len(self.direct) - len(keys),
+        evidence = {} if self.trained is None else {'trained_keys':len(self.trained)}
+        return {**radii, **english, **evidence, 'direct': len(keys), 'words': len(self.direct) - len(keys),
                 'variants': sum(map(len, self.direct.values())), 'sdt': len(self.generated),
                 'generic': len(self.generic), 'supplement': len(self.extra),
                 'characters': len(keys | self.generated.keys() | self.extra.keys() | self.generic.keys()),
@@ -201,7 +214,15 @@ class Bank:
 
 
 def manifest(bank, data):
-    return {'version':1, 'summary':bank.summary(), 'base':BASE_SHA,
+    evidence = {}
+    if bank.trained is not None:
+        if (not isinstance(bank.trained,frozenset)
+                or not bank.trained <= (bank.generated.keys() | bank.extra.keys())
+                or len(bank.trained & bank.generated.keys()) > 300
+                or not bank.trained - bank.generated.keys() <= standard().keys()):
+            raise ValueError('训练覆盖记录必须是字库中实际训练的单字。')
+        evidence = {'trained':''.join(sorted(bank.trained))}
+    return {**evidence, 'version':1, 'summary':bank.summary(), 'base':BASE_SHA,
             'files':{k:digest(v) for k,v in data.items()}}
 
 
@@ -238,7 +259,10 @@ def read(folder):
     words = _words(_unpack(raw[FILES[4]], WORD_LIMIT)) if FILES[4] in raw else {}
     if (FILES[3] in raw and not pressure) or (FILES[4] in raw and not words):
         raise ValueError('模型字形表不能为空。')
-    bank = Bank(direct, generated, extra, pressure, words)
+    if 'trained' in doc and not isinstance(doc['trained'],str):
+        raise ValueError('训练覆盖记录无效。')
+    trained = frozenset(doc['trained']) if 'trained' in doc else None
+    bank = Bank(direct, generated, extra, pressure, words, trained)
     if not (direct or generated) or encode(manifest(bank, raw)) != encode(doc):
         raise ValueError('字库清单与内容不一致。')
     return bank
@@ -257,11 +281,37 @@ def legacy_bank(folder):
     return Bank(data, paths, legacy)
 
 
+def supplement(bank, supplied, requested):
+    """Only explicitly selected, previously unrenderable characters may bypass the model."""
+    wanted = frozenset(requested)
+    if not wanted or any(c not in supplied or bank.source(c) != 'missing' for c in wanted):
+        raise ValueError('仅可补入已核对且现有字库无法显示的字符。')
+    return updated(bank, direct=bank.direct | {c:supplied[c] for c in wanted})
+
+
+def _combine(direct, inks):
+    dropped = duplicates = 0
+    for ink in inks:
+        added = checked(typeset.load(ordinary(ink)), clean=True)
+        direct, excess, repeated = _merge_counts(direct, added)
+        dropped += excess
+        duplicates += repeated
+    return direct, {'dropped_variants':dropped, 'duplicate_variants':duplicates}
+
+
 def build(out, *, inks=(), extend=None, legacy=None, trajectories=None, omit='',
-          replace='', remove=''):
+          replace='', remove='', supplement_keys=''):
     if extend and legacy:
         raise ValueError('请指定一种已有字库。')
     old = read(extend) if extend else legacy_bank(legacy) if legacy else Bank({}, {}, {})
+    if supplement_keys:
+        if not extend or trajectories or replace or remove or omit:
+            raise ValueError('--supplement 须与 --extend 和 --ink 单独使用。')
+        supplied, counts = _combine({}, inks)
+        return save(supplement(old, supplied, supplement_keys), out) | counts
+    protected = bool(old.pressure) or old.trained is not None
+    if protected and inks and not replace:
+        raise ValueError('模型版补字须用 --supplement 指定缺字。改进字形用 onboard 重新训练。')
     replacing, deleting = set(replace), set(remove)
     if replacing & deleting or (replacing | deleting) & set(omit):
         raise ValueError('同一字不能同时替换、删除或排除。')
@@ -270,8 +320,9 @@ def build(out, *, inks=(), extend=None, legacy=None, trajectories=None, omit='',
     # Drop *all* old variants before merging. This never edits the source profile.
     dropped = replacing | deleting
     direct = {k:v for k,v in old.direct.items() if k not in dropped}
-    for ink in inks:
-        direct = merge(direct, checked(typeset.load(ordinary(ink)), clean=True))
+    direct, counts = _combine(direct, inks)
+    if protected and direct.keys() - old.direct.keys():
+        raise ValueError('模型版纠错只能替换指定的已有亲笔字形。')
     if replacing - direct.keys():
         raise ValueError('替换的每个字都必须有新采集的亲笔样本。')
     if deleting & direct.keys():
@@ -283,4 +334,5 @@ def build(out, *, inks=(), extend=None, legacy=None, trajectories=None, omit='',
     selected = {k:v for k,v in direct.items() if k not in omit}
     # Replacement trajectories supersede pressure attached to the previous paths.
     retained = {k:v for k,v in old.pressure.items() if k not in paths}
-    return save(Bank(selected, generated, old.extra, retained, old.words), out)
+    trained = None if old.trained is None else old.trained.difference(paths)
+    return save(Bank(selected, generated, old.extra, retained, old.words, trained), out) | counts

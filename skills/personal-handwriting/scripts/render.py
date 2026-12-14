@@ -7,6 +7,7 @@ from PIL import Image, ImageOps
 
 import ingest
 import latin_layout
+import mixed
 import typeset
 
 
@@ -20,6 +21,36 @@ def read_text(path):
     return text
 
 
+def _evidence(bank, key):
+    source = bank.source(key)
+    if source in ('direct','word_model'):
+        return True
+    if source in ('sdt','supplement'):
+        trained = getattr(bank, 'trained', None)
+        return None if trained is None else mixed._narrow(key) in trained
+    return False
+
+
+def _coverage(bank, visible, origins):
+    # Word hits cover all letters in that exact spelling. Composed words use
+    # each underlying letter's provenance, even when the whole word fits on one tile.
+    def groups(token):
+        source = origins[token]
+        if source.startswith('letter_'):
+            return [(ch,bank.source(ch),1) for ch in token]
+        return [(token,source,len(token))]
+    parts = [item for token in visible for item in groups(token)]
+    counts = Counter()
+    for _,source,size in parts:
+        counts[source] += size
+    known = {key:_evidence(bank,key) for key in dict.fromkeys(k for k,_,_ in parts)}
+    total = sum(counts.values())
+    hits = sum(n for k,_,n in parts if known[k] is True)
+    unknown = sum(n for k,_,n in parts if known[k] is None)
+    return dict(characters=total, character_sources=dict(counts), sample_hits=hits,
+                unknown_characters=unknown, sample_rate=round(hits/total,6) if total and not unknown else None)
+
+
 def audit(bank, text):
     vocabulary = bank.direct
     if getattr(bank, 'word_layout', False):
@@ -29,18 +60,19 @@ def audit(bank, text):
     visible = [t for t in tokens if not t.isspace()]
     source = {t:bank.source(t) for t in dict.fromkeys(visible)}
     missing = ''.join(t for t in source if source[t] == 'missing')
-    return tokens, {'missing': missing, 'tokens': len(visible),
+    return tokens, {'missing': missing, 'tokens': len(visible), **_coverage(bank, visible, source),
                     'sources': dict(Counter(source[t] for t in visible))}
 
 
-def check(bank, text, grid=None, *, personal=False, automatic=False):
+def check(bank, text, grid=None, *, personal=False, direct_only=False, automatic=False):
     tokens, info = audit(bank, text)
     blocked = info['missing']
-    if personal:
+    if personal or direct_only:
         # A model word does not replace component letters on a personal collection grid.
-        gaps = ''.join(t for t in dict.fromkeys(typeset.tokens(text, bank.direct))
-                       if not t.isspace() and bank.source(t) != 'direct')
-        info['missing'] = gaps
+        keys = dict.fromkeys(t for t in typeset.tokens(text, bank.direct) if not t.isspace())
+        known = {t:bank.source(t)=='direct' if direct_only else _evidence(bank,t) for t in keys}
+        info['missing'] = ''.join(k for k,v in known.items() if v is False)
+        info['unknown_training'] = ''.join(k for k,v in known.items() if v is None)
     # Only the Han subset of GB 2312 is supported by SDT. Other characters
     # (including later CJK extensions) can still be captured directly.
     candidates = ''.join(c for c in blocked

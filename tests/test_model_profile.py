@@ -42,7 +42,7 @@ class ModelProfile(unittest.TestCase):
         self.assertTrue(loaded.marks('木')['木'][0].mask.getbbox())
         self.assertNotEqual(loaded.marks('木')['木'][0].mask, sdt.ModelMark(loaded.generated['木']).mask)
         self.assertEqual(loaded.source('Zoo'), 'word_model')
-        self.assertEqual(loaded.source('zoo'), 'letter_model')
+        self.assertEqual(loaded.source('zoo'), 'letter_generic')
         self.assertEqual(loaded.marks(['Zoo'])['Zoo'][0], typeset.decode(self.words['Zoo'][0]))
         self.assertEqual(len(loaded.marks(['zoo'])['zoo']), 2)
         self.assertEqual(render.audit(loaded, "Zoo zoo 木")[0], ['Zoo',' ','zoo',' ','木'])
@@ -59,7 +59,7 @@ class ModelProfile(unittest.TestCase):
                 images.append(page.convert('RGB').tobytes())
         self.assertEqual(images[0], images[1])
         self.assertEqual(result['sources']['word_model'], 1)
-        self.assertEqual(result['sources']['letter_model'], 3)
+        self.assertEqual(result['sources']['letter_generic'], 3)
         marks = self.bank.marks('az')
         self.assertNotEqual(latin_layout.compose('az',marks,0), latin_layout.compose('az',marks,1))
         for word in ('',None,'a','a2','z'*19,"ab'"):

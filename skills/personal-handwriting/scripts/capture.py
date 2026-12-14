@@ -1,6 +1,5 @@
 """Extract human-reviewable glyph candidates from a local photograph."""
 import base64
-from collections import Counter
 from io import BytesIO
 import json
 from pathlib import Path
@@ -17,6 +16,7 @@ from typeset import decode
 
 MAX_PIXELS = 40_000_000
 MAX_COUNT = 256
+MAX_VARIANTS = 64
 REVIEW_CELL = (142, 148)
 UNCLEAR = "行数或字数和照片不符，或字迹过近。请检查原文、缩小裁切范围或改用逐字框。"
 
@@ -88,8 +88,8 @@ def _labels(plan):
 def _read_plan(spec):
     plan = json.loads(_bounded(spec, 128 << 10).decode("utf-8-sig"))
     chars = _labels(plan)
-    if len(chars) > MAX_COUNT or max(Counter(chars).values()) > 64:
-        raise ValueError("每批最多 256 字，同一字符最多 64 个样本。")
+    if len(chars) > MAX_COUNT:
+        raise ValueError("每批最多 256 字。")
     if any(not c.isprintable() or c.isspace() or unicodedata.category(c[0]).startswith("M")
            for c in chars):
         raise ValueError("标签只能包含可见的单字，逐行原文请省去空格。")
@@ -377,6 +377,13 @@ def _review(pairs, out):
     canvas.save(out / "review.png")
 
 
+def _variants(masks):
+    """Preserve both ends and sample uniformly across the reviewed writing order."""
+    if len(masks) <= MAX_VARIANTS:
+        return masks
+    return [masks[round(i * (len(masks)-1) / (MAX_VARIANTS-1))] for i in range(MAX_VARIANTS)]
+
+
 def capture(photo: Path, spec: Path, out: Path) -> dict:
     """Prepare a new candidate folder. Review the sheet before importing ink.json."""
     if out.exists() or out.is_symlink():
@@ -387,9 +394,14 @@ def capture(photo: Path, spec: Path, out: Path) -> dict:
         pairs = _sheet(image, plan['sheet'])
     else:
         pairs = _boxed(image, plan["boxes"]) if "boxes" in plan else _rows(image, plan)
-    glyphs = {}
+    masks = {}
     for char, mask in pairs:
-        glyphs.setdefault(char, []).append(_record(char, mask))
+        masks.setdefault(char, []).append(mask)
+    glyphs = {char:[_record(char,m) for m in _variants(group)] for char,group in masks.items()}
+    kept = sum(map(len, glyphs.values()))
+    dropped = len(pairs)-kept
+    warnings = ([f"同一标签最多保留 {MAX_VARIANTS} 个写法。已按书写顺序均匀取样，"
+                 f"{dropped} 个写法未收入 ink.json，核对图仍含全部样本。"] if dropped else [])
     out.mkdir(parents=True, exist_ok=False)
     (out / "samples").mkdir()
     samples = [(c, m) for c, m in pairs if len(c)==1 and is_cjk(c)]
@@ -401,4 +413,5 @@ def capture(photo: Path, spec: Path, out: Path) -> dict:
     with ink.open("x", encoding="utf8") as stream:
         json.dump({"version": 1, "glyphs": glyphs}, stream, ensure_ascii=False, separators=(",", ":"))
     return {"captured": len(pairs), "distinct": len(glyphs), "samples": len(samples),
+            "kept_variants": kept, "dropped_variants": dropped, "warnings": warnings,
             "review": str(out / "review.png"), "ink": str(ink)}
