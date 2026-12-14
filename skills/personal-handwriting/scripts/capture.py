@@ -110,6 +110,35 @@ def _clean(alpha):
     return ink.crop(bounds)
 
 
+def _remove_dotted_rules(alpha):
+    """Remove rows of faint dots while protecting the darker strokes they cross."""
+    h, w = alpha.shape
+    # Bound the cost of component labeling for large or very noisy boxes.
+    mask = (alpha >= 22) & (alpha < 150)
+    if w < 24 or max(h, w) > 512 or np.count_nonzero(mask[:, 1:] != mask[:, :-1]) > 12000:
+        return alpha
+    labels, components = label_connected_components_8(mask)
+    size = max(4, round(max(h, w) * .08))
+    dots = [c for c in components if c['h'] <= size and c['w'] <= 2 * size
+            and c['area'] <= size * size]
+    # Four dots can be a handwritten radical. Require a longer row of marks.
+    min_dots = 5
+    if len(dots) < min_dots:
+        return alpha
+
+    # Allow for camera tilt, but require marks spread across the box.
+    rows = np.array([(c['bbox'][1] + c['bbox'][3]) // 2 for c in dots])
+    cols = np.array([(c['bbox'][0] + c['bbox'][2]) // 2 for c in dots])
+
+    def aligned(row):
+        nearby = np.flatnonzero(abs(rows - row) <= size)
+        return len(nearby) >= min_dots and np.ptp(cols[nearby]) >= w * .30
+
+    rules = {row for row in np.unique(rows) if aligned(row)}
+    discard = [dot['id'] for dot, y in zip(dots, rows) if y in rules]
+    return np.where(np.isin(labels, discard), 0, alpha)
+
+
 def _box_mask(image):
     """A small cell can contain more ink than paper at the page estimator's scale."""
     if max(image.size) > 2300:
@@ -126,7 +155,7 @@ def _box_mask(image):
     h, w = alpha.shape
     binary = np.pad((alpha >= 22).astype("uint8"), 1)
     neighbors = sum(binary[y:y+h, x:x+w] for y in range(3) for x in range(3))
-    return _clean(np.where(neighbors >= 3, alpha, 0))
+    return _clean(_remove_dotted_rules(np.where(neighbors >= 3, alpha, 0)))
 
 
 def _boxed(image, boxes):
