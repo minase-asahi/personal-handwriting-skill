@@ -83,6 +83,62 @@ class CliTests(Workspace):
         self.assertEqual(profiles.read(self.tmp / 'v2').summary()['direct'], 2)
 
 
+class BoxedInkTests(Workspace):
+    @staticmethod
+    def mark(ruled=False):
+        image = Image.new('L', (120, 100), 240)
+        draw = ImageDraw.Draw(image)
+        if ruled:
+            for x in range(4, 116, 8):
+                y = 79 + x // 32
+                draw.rectangle((x, y, x + 2, y + 2), fill=145)
+        draw.line((56, 25, 56, 92), fill=15, width=5)
+        draw.line((30, 43, 80, 43), fill=15, width=4)
+        draw.rectangle((82, 27, 84, 29), fill=145)
+        draw.line((30, 59, 40, 59), fill=145)
+        return image
+
+    def test_box_removes_dotted_ruling_but_keeps_ink_and_faint_marks(self):
+        expected = capture._box_mask(self.mark())
+        result = capture._box_mask(self.mark(ruled=True))
+        self.assertEqual(result.size, (55, 68))
+        self.assertEqual(result.tobytes(), expected.tobytes())
+        self.assertGreater(result.getpixel((53, 3)), 0)
+        self.assertGreater(result.getpixel((4, 34)), 0)
+        self.assertGreater(result.getpixel((26, 57)), 200)
+
+    def test_dots_can_be_blurred_or_dark_handwritten_marks(self):
+        for shade in (145, 15):
+            image = self.mark()
+            draw = ImageDraw.Draw(image)
+            for x in (6, 20, 34, 70, 86, 102):
+                draw.ellipse((x, 75, x + 5, 83), fill=shade)
+            result = capture._box_mask(image)
+            if shade == 145:
+                self.assertEqual(result.tobytes(), capture._box_mask(self.mark()).tobytes())
+            else:
+                self.assertEqual(result.width, 102)
+
+    def test_four_faint_handwritten_dots_survive(self):
+        image = Image.new('L', (120, 100), 240)
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((36, 18, 84, 58), outline=15, width=5)
+        for x in (19, 43, 67, 91):
+            draw.ellipse((x, 74, x + 5, 80), fill=145)
+        self.assertEqual(capture._box_mask(image).size, (78, 63))
+
+    def test_boxed_photo_does_not_export_ruling_to_style_samples(self):
+        spec = self.tmp / 'boxes.json'
+        spec.write_text('{"boxes":[{"char":"十","box":[0,0,120,100]}]}', encoding='utf8')
+        for name in ('plain', 'ruled'):
+            photo = self.tmp / (name + '.png')
+            self.mark(name == 'ruled').save(photo)
+            capture.capture(photo, spec, self.tmp / name)
+        for relative in ('ink.json', 'samples/001-5341.png'):
+            self.assertEqual((self.tmp / 'plain' / relative).read_bytes(),
+                             (self.tmp / 'ruled' / relative).read_bytes(), relative)
+
+
 class RenderTests(Workspace):
     def setUp(self):
         super().setUp()
@@ -142,10 +198,12 @@ class ReleaseTests(Workspace):
         public = ['README.md', 'LICENSE', 'skills/personal-handwriting/requirements.txt',
                   'skills/personal-handwriting/references/Elizhng-MIT.txt',
                   'skills/personal-handwriting/assets/base.json.gz']
-        result = subprocess.run(['git', '-c', 'core.excludesFile=' + os.devnull, 'check-ignore', '--stdin'],
-                                cwd=self.tmp, input='\n'.join(private + public) + '\n',
-                                capture_output=True, text=True, check=True)
-        self.assertEqual(set(result.stdout.splitlines()), set(private))
+        paths = '\0'.join(private + public) + '\0'
+        result = subprocess.run(['git', '-c', 'core.excludesFile=' + os.devnull,
+                                 'check-ignore', '--stdin', '-z'],
+                                cwd=self.tmp, input=paths.encode('utf8'),
+                                capture_output=True, check=True)
+        self.assertEqual(set(result.stdout.decode('utf8').rstrip('\0').split('\0')), set(private))
 
     def test_public_package_keeps_licenses_and_excludes_user_files(self):
         self.assertEqual((ROOT / 'LICENSE').read_bytes(), (SKILL / 'LICENSE').read_bytes())
