@@ -224,6 +224,38 @@ class BuildTests(unittest.TestCase):
         self.fetch.assert_not_called()
         self.api.assert_not_called()
 
+    def test_project_reports_every_page_and_preserves_old_runs(self):
+        self.photo('山川湖海日月星辰')
+        self.photo('春风夏雨松竹梅兰', 'second')
+        (self.root / 'third.jpg').write_bytes(b'unrelated')
+
+        def command(*flags):
+            cli = ['workspace', '--root', str(self.root), *flags]
+            return handwriting.execute(handwriting.parser().parse_args(cli))
+
+        for page in command()['pages'][:2]:
+            number = str(page['id'])
+            spec = self.root / (Path(page['name']).stem + '.json')
+            Path(page['spec']).write_bytes(spec.read_bytes())
+            command('--capture', number)
+            command('--approve', number)
+        self.assertTrue(command('--skip', '3', '--reason', 'unrelated')['ready'])
+        local = self.root / 'local' / 'handwriting'
+        args = handwriting.parser().parse_args(['onboard', '--project', str(self.root)])
+        for run in ('001', '002'):
+            info = handwriting.execute(args)
+            self.assertEqual(info['summary']['direct'], 16)
+            self.assertEqual(Path(info['profile']), local / 'runs' / run / 'profile')
+            report = json.loads((local / 'runs' / run / 'report.json').read_bytes())
+            self.assertEqual([p['references'] for p in report['pages']], [8, 8, 0])
+            self.assertEqual(report['pages'][2]['reason'], 'unrelated')
+            self.assertEqual(report['summary'], info['summary'])
+            self.assertNotIn('third.jpg', json.dumps(report))
+            self.assertTrue(Path(info['proof']['files'][0]).is_file())
+        self.assertEqual(self.fetch.call_args.args, (local / 'runtime',))
+        self.assertTrue((local / 'runs' / '001' / 'profile' / 'manifest.json').exists())
+        self.api.assert_not_called()
+
     def test_complete_offline_no_private_request(self):
         cap = self.photo('山川湖海日月星辰春风夏雨松竹梅兰')
         info = self.build('--capture',cap)

@@ -117,8 +117,16 @@ def parser():
     diag.add_argument('--samples', type=Path)
     command('prepare', 'runtime', 'checkpoint', 'template')
     command('fetch').add_argument('--runtime', type=Path)
-    full = command('onboard', 'out')
-    full.add_argument('--capture', type=Path, action='append', required=True,
+    from workspace import REASONS
+    project = command('workspace', 'root')
+    action = project.add_mutually_exclusive_group()
+    for name in ('capture', 'approve', 'skip'):
+        action.add_argument('--' + name, type=int, metavar='PAGE')
+    project.add_argument('--reason', choices=REASONS)
+    full = command('onboard')
+    full.add_argument('--project', type=Path, help='从项目清单自动获取全部已核对的采集目录')
+    full.add_argument('--out', type=Path)
+    full.add_argument('--capture', type=Path, action='append',
                       help='经核对的 capture 目录，多张照片可重复')
     full.add_argument('--runtime', type=Path)
     full.add_argument('--device', choices=('auto','cpu','cuda'), default='auto')
@@ -170,13 +178,17 @@ def run(args):
     if args.action == 'prepare':
         from runtime import prepare
         return prepare(args.runtime, args.checkpoint, args.template)
+    if args.action == 'workspace':
+        from workspace import workspace
+        return workspace(args)
     import profiles
     import release
     import render
 
     if args.action == 'onboard':
         from onboard import onboard
-        return onboard(args)
+        from workspace import prepare as prepare_project
+        return onboard(prepare_project(args))
     if args.action == 'expand':
         from runtime import diagnose
         state = diagnose(args.runtime, args.samples, packages())

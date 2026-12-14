@@ -7,7 +7,7 @@ import publish
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ('bootstrap', 'onboard', 'resources', 'sdt_fast', 'capture', 'generate_sdt', 'handwriting', 'ingest', 'mixed', 'photo_ops', 'profiles',
-           'publish', 'release', 'render', 'runtime', 'sdt', 'sheets', 'typeset')
+           'publish', 'release', 'render', 'runtime', 'sdt', 'sheets', 'typeset', 'workspace')
 CORE = ('__init__.py', 'encoder.py', 'gmm.py', 'model.py', 'transformer.py', 'LICENSE')
 PUBLIC = (
     'SKILL.md', 'LICENSE', 'agents/openai.yaml', 'requirements.txt', 'assets/base.json.gz',

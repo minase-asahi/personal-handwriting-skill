@@ -29,6 +29,25 @@ python -B "$SCRIPT" capture --photo filled.jpg --spec local/sheet/missing_grid_p
 - 发送 PNG 和 PDF。每页最多 168 格，一批最多 504 格。保存同页 JSON，回收后按编号逐页执行采集。没有原 JSON 时，可按表上顺序重建 `{"sheet":"棨襜騑"}`。脚本检查四角定位块和页底标记，校正轻微偏斜，仅读空框区域。错页、空格或识别失败时对照照片改用逐字框。未填表而在白纸上书写时用下方逐行标注。
 - 保留原文和旧字库。核对后按下方命令建库，已有版本则给 `build` 加 `--extend OLD`。重复检查，直到 `unrenderable` 为空。如果 `remaining` 大于零，下一批使用新的表格目录。用户只想用亲笔时还需检查 `--personal` 的结果。
 
+## 本地首次建库的项目清单
+
+在公开代码仓库外选择只含已授权样本的项目目录。原图保留在顶层，用 `python -B scripts/bootstrap.py workspace --root PROJECT` 初始化或查看进度。登记 JPEG、PNG、WebP，也列出 HEIC、HEIF、TIFF、BMP 供核对和标记不支持的格式。子目录不会被扫描。新增照片追加编号，已登记的照片被移走时需先恢复。按顺序操作同一项目，避免多个进程同时修改清单。
+
+```text
+PROJECT/
+  local/handwriting/
+    project.json
+    specs/001.json
+    captures/001/v001/{ink.json,review.png,samples/}
+    runtime/model/
+    runs/001/{profile/,proof/,report.json}
+```
+
+1. 每页由代理按下节格式将标注写到清单返回的 `spec`。用上述 workspace 命令加 `--capture 1` 采集第一页，状态从 pending 变成 review。标注中先放清晰、结构多样的字。
+2. 查看返回的 `review` 与原图。合格才给 workspace 加 `--approve 1`。需要修改就改标注并重新采集，新版本保留旧核对图。照片或标注内容变化后需要重新采集。没有合格样本的照片用 `--skip 1 --reason unclear`，其他原因码有 unrelated、duplicate、unsupported、private。跳过只记录原因与文件状态，不提取字形。
+3. 对所有页重复以上步骤。ready 表示所有页都有决定且至少一页通过。执行 `python -B scripts/bootstrap.py onboard --project PROJECT`，程序再次检查照片、标注和核对产物，自动选择缓存和下一个输出目录。缺少参考字时只生成补写表，补写照片放到项目顶层再登记。成功后按 report.json 核对每页的实际参考字数，未进入参考集的已审核字形仍会合并。
+4. 项目清单、标注、缓存和各次报告只保留在本地。部署只传入成功运行的 profile。旧的手动 capture 和 onboard 命令用于独立采集或续做旧任务，不会自动检查整个照片目录。
+
 ## 从照片取字
 
 代理先看图，识别手写区域和对应原文，自己准备 UTF-8 JSON 标注。脚本不包含任意整页 OCR。看不清的局部先跳过或请用户补充，避免要求用户逐字标注。每批限 256 个字，单张静态 JPEG、WebP 或 PNG 不超过 32 MiB 和 4000 万像素。

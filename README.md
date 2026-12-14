@@ -34,7 +34,7 @@
 
 ### 第一次调用时会发生什么
 
-1. **读取照片。** Agent 自己转写或标框，程序切出单字，Agent 对照核对图排除错误。用户无需写 JSON。至少需要 15 个可用的不同汉字，数量不足时只补差额。
+1. **读取照片。** 本地项目先登记顶层照片。Agent 逐页转写或标框、核对切字，无法使用的照片记录跳过原因。即使前几页已有足够参考字，也要检查其余照片。用户无需写 JSON。至少需要 15 个可用的不同汉字，数量不足时只补差额。
 2. **自动准备模型。** Agent 复用兼容环境，必要时在独立环境安装依赖。首次建库优先从 [GitHub Releases](https://github.com/minase-asahi/personal-handwriting-skill/releases/tag/sdt-zh-v1) 下载约 274 MB 的中文权重和 28 MB 的字形模板，依赖另计。文件通过 SHA-256 校验后缓存。GitHub 下载失败时自动尝试作者的原始下载源。
 3. **生成字库。** [SDT](https://github.com/dailenson/SDT) 用 15 至 64 个单字作风格参考，推理生成 GB 2312 的 6,763 个汉字。优先使用兼容的 CUDA 显卡，没有时可用 CPU，耗时会增加。亲笔版优先，另有 310 个通用混排字符。结果是本工具可读的笔画字库，不需要对每个人微调模型。生成字形可能有误，字表之外仍需补写。
 4. **试写和部署。** Agent 给出 PNG 和覆盖情况。保留了提示词中的 GitHub 授权时，Agent 会新建私库，只上传工具和字库，写入后核对远端文件与提交号。同名库不会被覆盖。若 GitHub 需要登录，完成授权后仅继续部署。
@@ -71,14 +71,19 @@
 
 ## 本地运行
 
-以下面向希望检查具体步骤的开发者。普通使用直接复制上面的提示词。首次建库从仓库根目录启动，路径替换为仓库外的私有工作目录。Agent 负责[标注和核对](skills/personal-handwriting/references/workflow.md)，可重复传入多个 `--capture`。
+以下面向希望检查具体步骤的开发者。普通使用直接复制上面的提示词。首次建库从仓库根目录启动，路径替换为仓库外的私有工作目录。Agent 负责[标注和核对](skills/personal-handwriting/references/workflow.md)，首次建库优先用项目模式。假设照片在 `../work` 顶层，代码仓库与该目录分开。
 
 ```sh
-python -B skills/personal-handwriting/scripts/bootstrap.py capture --photo ../work/page.jpg --spec ../work/page.json --out ../work/cap1
-python -B skills/personal-handwriting/scripts/bootstrap.py onboard --capture ../work/cap1 --out ../work/v1
+python -B skills/personal-handwriting/scripts/bootstrap.py workspace --root ../work
+# Agent 将第一页标注写入清单中的 spec 路径
+python -B skills/personal-handwriting/scripts/bootstrap.py workspace --root ../work --capture 1
+# 对照原图检查 review.png，核对通过后执行
+python -B skills/personal-handwriting/scripts/bootstrap.py workspace --root ../work --approve 1
+# 逐页处理完毕后执行
+python -B skills/personal-handwriting/scripts/bootstrap.py onboard --project ../work
 ```
 
-上述示例生成 `v1/profile` 和 `v1/proof`。只有已授权新建时才给 `onboard` 加上 `--create-private OWNER/my-handwriting`。已生成的字库可以单独 [部署](skills/personal-handwriting/references/workflow.md)，无需重新推理。
+项目文件集中在 `../work/local/handwriting/`。每次建库使用独立的 `runs/编号/`，包含字库 `profile`、样张 `proof` 和逐页统计 `report.json`。已核对的旧采集目录仍可使用 `onboard --capture CAP1 --capture CAP2 --out NEW`，该方式只检查传入的目录。只有已授权新建时才给 `onboard` 加上 `--create-private OWNER/my-handwriting`。已生成的字库可以单独 [部署](skills/personal-handwriting/references/workflow.md)，无需重新推理。
 
 ## 隐私与部署
 

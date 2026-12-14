@@ -12,10 +12,10 @@ description: 从授权笔迹照片识别切字，自动安装依赖、下载校�
 用户要求首次建库时，默认走以下完整流程。优先使用用户明确指定的照片或附件。若用户选择了本地项目文件夹且未附图，只在该文件夹顶层找笔迹照片，不遍历其他目录。找不到照片时请用户放入或附上本人手写的 20 至 40 个不同汉字，无法确定哪些是样本时先询问。只要用户已说明目标和授权，连续执行到交付，途中自行检查，不逐步请示。用户指定仅采集、离线、先看小样或不部署时尊重其范围。不要要求先提供待抄正文。若只要用已有库写字，直接跳到「找到字库」。
 
 1. 从用户指定的仓库获取完整目录，使用本目录下的脚本，勿只下载本文件。以本地项目文件夹为起点时，将公开代码放入独立子目录，与照片分开，保留用户已有文件和本地改动。优先使用 Python 3.11/3.12，必要时用已有的 uv 获取兼容 Python。所有照片、标注、候选、模型和输出都放在公开仓库外。已明确授权新建私库时，用 GitHub CLI 确认 github.com 当前个人登录和目标库名。若同名库已存在，询问新名字，不修改或替换原库。登录或权限不足先完成不受影响的工作，别索要令牌。
-2. 自己看照片，按[采集格式](references/workflow.md)准备每页的 rows 或 boxes，排除姓名、签名、号码、印刷字和涂改。用 `python -B scripts/bootstrap.py capture --photo PHOTO --spec JSON --out CAP1` 切字。逐张对照 review.png 与原图，误切就改标框重取，无需用户手动标注。优先选字形清晰、结构多样的汉字。样本够用就继续，缺少时先从其他照片补选。
-3. 执行 `python -B scripts/bootstrap.py onboard --capture CAP1 --out NEW`。多张照片重复 `--capture CAP2`。按[模型说明](references/sdt.md)由入口自动准备依赖、下载校验并缓存模型、优先用 CUDA 推理、合并亲笔、验证完整性、输出样张。自动适配批次。下载中断后复用已核对的采集目录和原缓存，优先使用内置的 GitHub Releases 下载和校验流程，不重复切字。不要把 SDT 推理描述为训练或 SFT。样本不足时读取 suggested 和 sheets，只请用户补缺少的字。不得用部分字库冒充完成。
+2. 本地首次建库先执行 `python -B scripts/bootstrap.py workspace --root PROJECT`。PROJECT 是用户指定的照片目录。若仅授权部分图片，先将授权样本单独放在私有项目中，不扫描未授权目录。根据[项目清单和采集格式](references/workflow.md)逐页准备标注，排除姓名、签名、号码、印刷字和涂改。用同一 workspace 命令追加 `--capture 编号`，对照原图检查整张 review.png 后才可 `--approve 编号`。误切就改标注重采，优先选清晰、结构多样的字。确实无法使用才 `--skip 编号 --reason 原因码`。达到参考字上限后继续核对其余照片，不另建散落的中间目录。
+3. 清单 ready 后执行 `python -B scripts/bootstrap.py onboard --project PROJECT`。核对每页入选数和跳过原因。附件可在独立私有目录使用同一流程。接续已有手动采集目录可用 `onboard --capture CAP1 --capture CAP2 --out NEW`，先逐一核实没有遗漏。按[模型说明](references/sdt.md)由入口自动准备依赖、下载校验并缓存模型、优先用 CUDA 推理、合并亲笔、验证完整性、输出样张。自动适配批次。下载中断后复用已核对的采集目录和原缓存，优先使用内置的 GitHub Releases 下载和校验流程，不重复切字。不要把 SDT 推理描述为训练或 SFT。样本不足时读取 suggested 和 sheets，只请用户补缺少的字。不得用部分字库冒充完成。
 4. 如果首次请求已授权本人当前账号、新建指定私库、上传代码和成品字库，给第 3 步同一命令加 `--create-private OWNER/REPO`，OWNER 取已核实的登录名，REPO 用用户指定名称。程序预演后按摘要写入并复查。无上传授权就省略该参数。已经存在的仓库不能自动改用更新模式。若登录、网络或权限使部署未完成，保留已生成的 profile，核对远端状态后按[部署步骤](references/workflow.md)仅续做 deploy。不要重新推理。
-5. 打开 proof.files 核对清晰度，在对话展示 PNG。如用户另给正文，用新 profile 继续出图。报告亲笔、模型、通用字符各自的数量和实际设备。只有 deployment.applied 为真且已核实远端时才发私库链接和提交号。给出可直接复制的日常口令「从我的 GitHub 私库 OWNER/REPO 读取 .agents/skills/personal-handwriting，用我的字写『……』」。配置好私库后，日常只拉取私库，优先用其旁边的 profile，不再安装模型或重新扩字。
+5. 打开 proof.files 核对清晰度，在对话展示 PNG。如用户另给正文，用新 profile 继续出图。报告总页数、通过页数、跳过原因、实际参考字数与来源页数，以及亲笔、模型、通用字符各自的数量和实际设备。只有 deployment.applied 为真且已核实远端时才发私库链接和提交号。给出可直接复制的日常口令「从我的 GitHub 私库 OWNER/REPO 读取 .agents/skills/personal-handwriting，用我的字写『……』」。配置好私库后，日常只拉取私库，优先用其旁边的 profile，不再安装模型或重新扩字。
 
 ## 找到字库
 

@@ -110,6 +110,8 @@ def main(argv):
     else:
         model = args.action in ('onboard', 'expand')
         if args.action == 'onboard':
+            from workspace import prepare
+            args = prepare(args)
             # Avoid a multi-GB GPU install just to request a few more samples.
             labels = {p.stem.partition('-')[2] for d in args.capture
                       for p in (d/'samples').glob('*.png')}
