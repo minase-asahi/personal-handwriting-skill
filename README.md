@@ -28,7 +28,9 @@
 | 透明图层 | 用我的字写“山川湖海”，输出透明背景的 PNG。 |
 | 跨设备使用 | 先预演把完整字库部署到我的新 GitHub 私有仓库，给我看目标和文件清单，等我确认再提交。 |
 
-出图优先使用核对过的亲笔字形。模型扩充的汉字和通用符号可能与本人笔迹有差异。支持 TXT、Markdown、DOCX 和文本型 PDF，复杂矩阵、图片公式和扫描页需要先核对或转写。透明图层需另行合成到背景照片。
+出图优先使用核对过的亲笔字形。模型扩充的汉字和通用符号可能与本人笔迹有差异。透明图层需另行合成到背景照片。
+
+支持 TXT、Markdown、DOCX 和文本型 PDF。Word 导入可读取正文内容控件、表格、不换行连字符和常用上下标，例如 `M12‑1.5`、`25 mm²` 和 `H₂O`。遇到正文插图、嵌入对象或无法转换的公式，脚本会提示先转写。页眉页脚、脚注、自动编号和扫描页请另行核对。缺字检查只检查成功提取的文字。
 
 ## 本地运行
 
@@ -39,16 +41,23 @@ python -m pip install --only-binary=:all: -r skills/personal-handwriting/require
 python -B skills/personal-handwriting/scripts/handwriting.py doctor
 ```
 
-初次检查显示 `profile` 为空是正常的。采集、字库路径、缺字检查和部署命令见 [操作手册](skills/personal-handwriting/references/workflow.md)。GPU 扩字需要额外的 [推理环境和资源](skills/personal-handwriting/references/sdt.md)。
+初次检查显示 `profile` 为空是正常的。若 Pillow 未安装，`doctor` 会返回依赖清单路径和错误提示。采集、字库路径、缺字检查和部署命令见 [操作手册](skills/personal-handwriting/references/workflow.md)。SDT 扩字需要额外的 [推理环境和资源](skills/personal-handwriting/references/sdt.md)。
 
 ## 隐私与部署
 
 - 只使用本人或已获明确授权的笔迹。若使用云端代理，上传图片之前先了解该服务如何处理附件。
 - 原照片、正文、字库和模型请保存在公开仓库之外。不要把你的字库提交到本项目、公开分支或 Issue。
+- [忽略规则](.gitignore) 覆盖常见的原图、文档、字库、模型和本地工作目录。已被 Git 跟踪的文件仍会提交。推送前用 `git diff --cached --name-only` 核对待提交的文件。
 - 私库部署需要已登录的 GitHub CLI 和完整字库。脚本默认离线预演，仅在明确确认后写入本人名下的私有仓库。部署内容包括可复用的字形和运行代码。即使删除文件，历史提交也可能保留字形。
 - 手机或其他设备需要能访问该私库并运行 Python 的环境。使用已有字库时无需再次运行模型。
 
+## 运行测试
+
+安装上面的依赖后，在仓库根目录运行 `python -B -m unittest discover -s tests -v`。测试使用临时生成的几何笔画和文档，覆盖采集、建库、缺字检查、文档导入、分页、打包与离线部署预演。测试不需要个人笔迹、模型权重或 GitHub 凭据。
+
 ## 复用与许可
+
+本项目的原创代码使用 [MIT 许可证](LICENSE)。独立分发的 Skill 也包含许可证。第三方代码保留各自的许可声明，用户提供的笔迹和本地字库不随项目分发。
 
 - 照片处理和补写表复用 [Elizhng/personal-handwriting](https://github.com/Elizhng/personal-handwriting/tree/82317b1908d8f8805d5bbcc7141effc5ae777c90) 的部分代码，附 [MIT 许可](skills/personal-handwriting/references/Elizhng-MIT.txt)。
 - 扩字采用 [dailenson/SDT](https://github.com/dailenson/SDT/tree/ba1da572c5c9947a192672e7de639987b878603f) 的推理模块，附 [SDT 和 PyTorch 许可声明](skills/personal-handwriting/scripts/sdt_core/LICENSE)。模型权重、训练数据和模板均未随仓库分发。

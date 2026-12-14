@@ -7,17 +7,14 @@ from pathlib import Path
 import shutil
 import sys
 
-from PIL import Image
-import profiles
-import release
-import render
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def current(explicit):
     if explicit:
         return explicit
-    if (release.ROOT/'profile').exists():
-        return release.ROOT/'profile'
+    if (ROOT/'profile').exists():
+        return ROOT/'profile'
     configured = os.environ.get('HANDWRITING_PROFILE')
     if configured:
         return Path(configured).expanduser()
@@ -29,17 +26,29 @@ def current(explicit):
     return local if not default.exists() and local.is_dir() else default
 
 
-def doctor(path, runtime):
+def doctor(path, runtime, *, pillow_available=True):
     env = {name:importlib.util.find_spec(name) is not None
            for name in ('PIL','numpy','lxml','pypdf','torch','torchvision','einops')}
     info = {'python':sys.version.split()[0], 'packages':env, 'github_cli':bool(shutil.which('gh')),
-            'profile':profiles.read(path).summary() if path.exists() else None,
-            'profile_path':str(path.resolve()), 'generic':len(profiles.standard())}
+            'profile':None, 'profile_path':str(path.resolve()), 'generic':None}
+    if pillow_available and env['PIL']:
+        import profiles
+        info['generic'] = len(profiles.standard())
+        if path.exists():
+            info['profile'] = profiles.read(path).summary()
+    else:
+        env['PIL'] = False
+        info.update(pillow_error())
     if runtime:
         model = runtime/'model'
         return {**info, 'checkpoint_present':(model/'checkpoint-iter199999.pth').is_file(),
                 'template_present':any((model/f).is_file() for f in ('templates.npz','Chinese_content.pkl'))}
     return info
+
+
+def pillow_error():
+    return {'error': '无法加载 Pillow，请用当前 Python 安装或修复依赖后重试。',
+            'module': 'PIL', 'requirements': str(ROOT / 'requirements.txt')}
 
 
 def parser():
@@ -81,6 +90,12 @@ def parser():
 
 
 def run(args):
+    if args.action == 'doctor':
+        return doctor(current(args.profile), args.runtime)
+    import profiles
+    import release
+    import render
+
     if args.action == 'expand':
         from generate_sdt import generate
         return generate(args)
@@ -93,8 +108,6 @@ def run(args):
     if args.action == 'package':
         return release.package(args.out)
     path = current(args.profile)
-    if args.action == 'doctor':
-        return doctor(path, args.runtime)
     if args.action == 'deploy':
         return release.deploy(path,args.repo,create=args.create,apply=args.apply,confirm=args.confirm)
     bank = profiles.read(path)
@@ -105,8 +118,14 @@ def run(args):
                         seed=args.seed,transparent=args.transparent)
 
 
-def main(argv=None):
-    args = parser().parse_args(argv)
+def execute(args):
+    # Keep --help and environment diagnostics available in a fresh interpreter.
+    try:
+        from PIL import Image
+    except ImportError:
+        if args.action == 'doctor':
+            return doctor(current(args.profile), args.runtime, pillow_available=False)
+        return pillow_error()
     try:
         result = run(args)
     except FileExistsError:
@@ -117,6 +136,11 @@ def main(argv=None):
         result = {'error':'当前环境缺少组件，请先检查依赖。','module':exc.name}
     except (ValueError, OSError, Image.DecompressionBombError, RuntimeError, ImportError) as exc:
         result = {'error':str(exc)[:320]}
+    return result
+
+
+def main(argv=None):
+    result = execute(parser().parse_args(argv))
     print(json.dumps(result, ensure_ascii=False))
     return 2 if result.get('error') or result.get('missing') else 0
 

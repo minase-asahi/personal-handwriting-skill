@@ -5,7 +5,7 @@
 ## 环境
 
 - Python 3.11 或 3.12。只从已建字库把 TXT 或 MD 转成 PNG 时只用 Pillow。照片和补写表需要 NumPy，Word 正文需要 lxml，文本型 PDF 需要 pypdf。先检查已有环境和锁定版本。需要下载、安装时按宿主与用户授权执行，优先使用独立虚拟环境和可信二进制包。清单在 Skill 根目录的 requirements.txt。不要把模型依赖装到云端渲染环境。
-- `doctor` 检查包可见性和已有字库，`--runtime ROOT` 可查看扩字资源是否存在。它不验证 GPU 或账号权限。实际小样通过后才能报告推理可用。
+- `doctor` 检查包可见性和已有字库，`--runtime ROOT` 可查看扩字资源是否存在。缺少 Pillow 时会返回 `module=PIL`、依赖清单路径和退出码 2，安装后再检查字库。它不验证 GPU 或账号权限。实际小样通过后才能报告推理可用。
 - 字库查找顺序为显式 `--profile DIR`、随当前 Skill 部署的 profile、环境变量 HANDWRITING_PROFILE、当前项目的 .agents/skills/personal-handwriting/profile、用户目录的 .personal-handwriting/current、当前目录的 handwriting-profiles/current。切换书写者必须明确指定另一份资料。建库或补样不会暗中改变其他项目的默认字库。
 - GitHub 发布需要已登录本人 github.com 账号的 GitHub CLI，具有创建私有库和写内容的权限。不要让用户把令牌粘贴进聊天或脚本。
 
@@ -17,11 +17,14 @@
 - 不规则笔记、公式或粘连处用 `{"boxes":[{"char":"山","box":[35,40,108,125]}]}`。左上含、右下不含，按 EXIF 纠正方向后的原尺寸像素坐标。样本纸上若有姓名、编号、页眉和印刷标识，只标框选定的手写正文。
 - 每张照片单独执行。打开 review.png 与原图核对，尤其注意相邻偏旁、上下标、句点和浅色笔画。发现错切则修正标注，输出到新目录。只将通过审核的 ink.json 用于建库。照片处理函数复用 [Elizhng 的 MIT 实现](https://github.com/Elizhng/personal-handwriting/blob/82317b1908d8f8805d5bbcc7141effc5ae777c90/scripts/handwrite.py)，见 [许可](Elizhng-MIT.txt)。
 
+以下命令在仓库外的私人工作目录运行。将 `SCRIPT` 对应的路径换成实际入口。先核对 `local/capture01/review.png`，确认无误后再执行建库命令。
+
 ```sh
-python -B scripts/handwriting.py capture --photo page.jpg --spec page.json --out local/capture01
-python -B scripts/handwriting.py build --ink local/capture01/ink.json --out local/v1
-python -B scripts/handwriting.py check --profile local/v1 --input draft.txt --grid local/missing
-python -B scripts/handwriting.py render --profile local/v1 --input sample.txt --out local/proof
+SCRIPT="/path/to/skills/personal-handwriting/scripts/handwriting.py"
+python -B "$SCRIPT" capture --photo page.jpg --spec page.json --out local/capture01
+python -B "$SCRIPT" build --ink local/capture01/ink.json --out local/v1
+python -B "$SCRIPT" check --profile local/v1 --input draft.txt --grid local/missing
+python -B "$SCRIPT" render --profile local/v1 --input draft.txt --out local/proof
 ```
 
 `--ink` 可重复。check 默认列出无法出图的字符，加 `--personal` 可查还没有亲笔写法的字。缺字时返回非零状态。补写表上只采集填写的字，忽略格线和印刷字。若设备缺中文字体，直接附文字清单。需要个性化的数字和大小写字母时，优先补采尚未亲手写过的字符，不能将通用替代误称为本人样本。
@@ -39,11 +42,11 @@ python -B scripts/handwriting.py render --profile local/v1 --input sample.txt --
 每位用户使用自己的仓库。新建时指定 `--create`，遇到同名库即停止。仅在明确更新既有库时去掉该参数。默认预演完全离线，仅表示待发送内容，不能证明账号权限或远端状态。
 
 ```sh
-python -B scripts/handwriting.py deploy --profile local/v1 --repo OWNER/REPO --create
-python -B scripts/handwriting.py deploy --profile local/v1 --repo OWNER/REPO --create --apply --confirm DIGEST
+python -B "$SCRIPT" deploy --profile local/v1 --repo OWNER/REPO --create
+python -B "$SCRIPT" deploy --profile local/v1 --repo OWNER/REPO --create --apply --confirm DIGEST
 ```
 
 - 先预演，核查 files 中的路径和摘要。使用预演返回的 confirm 作为 DIGEST。校验摘要防止内容变更，它不能代替授权。实际写入前确认本人明确授权了目标、操作和字形上传。个人笔迹可复用并可能长期留在提交历史。不要提交原始照片、文档、用户正文、权重、模板、凭证或本地环境。
 - 仅操作本人私有非 Fork 仓库中的 .agents/skills/personal-handwriting。新建会让 GitHub 初始化 README。部署工具不强推，遇远端变化、意外文件、权限异常或校验失败时核查现状并停止。若创建已成功但内容未写完，先复核同一仓库及授权，再改用更新预演。不要重复建库。
 - 提交后记录远端版本号。在获授权的独立检出或工作环境，确认不使用本机配置时 doctor 读取仓库内的 profile。用不含隐私的同一混排短句、参数和依赖版本重跑，比较输出像素。只读 GitHub 连接不能单独提供执行能力。手机端需要能访问仓库并运行脚本的工作环境或相应插件。没有实际设备验证时不能声称手机已保存。
-- 需要分享时仅运行 `python -B scripts/handwriting.py package --out personal-handwriting.zip`，该命令按清单导出通用版。勿将私库 ZIP 当通用版发送。
+- 需要分享时仅运行 `python -B "$SCRIPT" package --out personal-handwriting.zip`，该命令按清单导出通用版和许可声明。勿将私库 ZIP 当通用版发送。

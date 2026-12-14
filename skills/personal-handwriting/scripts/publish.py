@@ -15,7 +15,7 @@ MAX_BYTES = 18 * 1024 * 1024
 OWNER = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
 NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}"
 ALLOWED = re.compile(
-    r"SKILL\.md|agents/openai\.yaml|requirements\.txt|assets/base\.json\.gz"
+    r"SKILL\.md|LICENSE|agents/openai\.yaml|requirements\.txt|assets/base\.json\.gz"
     r"|scripts/[a-zA-Z_][a-zA-Z0-9_]*\.py"
     r"|scripts/sdt_core/(?:(?:__init__|model|encoder|gmm|transformer)\.py|LICENSE)"
     r"|references/[a-zA-Z0-9_-]+\.(?:md|txt)"

@@ -1,0 +1,41 @@
+# Environments, caches and credentials
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage*
+.env
+.env.*
+.DS_Store
+Thumbs.db
+
+# Keep working directories, profiles and old migration assets out of the public repo.
+local/
+local-*/
+.personal-handwriting/
+handwriting-profiles/
+profile/
+samples/
+model/
+*.pth
+*.pt
+*.pkl
+*.npz
+*.safetensors
+*.zip
+*.json
+*.json.gz
+!/skills/personal-handwriting/assets/base.json.gz
+
+# Raw photos, source documents, contact sheets, handwriting and rendered pages.
+*.[pP][nN][gG]
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[wW][eE][bB][pP]
+*.[hH][eE][iI][cC]
+*.[pP][dD][fF]
+*.[dD][oO][cC][xX]
+*.[tT][xX][tT]
+!/skills/personal-handwriting/requirements.txt
+!/skills/personal-handwriting/references/Elizhng-MIT.txt

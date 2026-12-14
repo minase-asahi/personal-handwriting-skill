@@ -10,7 +10,7 @@ SCRIPTS = ('capture', 'generate_sdt', 'handwriting', 'ingest', 'mixed', 'photo_o
            'publish', 'release', 'render', 'sdt', 'typeset')
 CORE = ('__init__.py', 'encoder.py', 'gmm.py', 'model.py', 'transformer.py', 'LICENSE')
 PUBLIC = (
-    'SKILL.md', 'agents/openai.yaml', 'requirements.txt', 'assets/base.json.gz',
+    'SKILL.md', 'LICENSE', 'agents/openai.yaml', 'requirements.txt', 'assets/base.json.gz',
     'references/Elizhng-MIT.txt', 'references/sdt.md', 'references/workflow.md',
     *('scripts/' + name + '.py' for name in SCRIPTS),
     *('scripts/sdt_core/' + name for name in CORE),

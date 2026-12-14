@@ -35,7 +35,10 @@ def _ingest_word_xml(data):
         main = [i for i in entries if i.filename=='word/document.xml']
         if len(main)!=1 or main[0].file_size>16*1024*1024:
             raise ValueError('Word 正文缺失、重复或过大。')
-        return archive.read(main[0])
+        styles = [i for i in entries if i.filename == 'word/styles.xml']
+        if len(styles) > 1 or (styles and styles[0].file_size > 16 * 1024 * 1024):
+            raise ValueError('Word 样式重复或过大。')
+        return archive.read(main[0]), archive.read(styles[0]) if styles else None
 
 
 _OFFICE_MATH = ('{http://schemas.openxmlformats.org/officeDocument/2006/math}',
@@ -55,12 +58,60 @@ def _word_script(text, kind):
     return ('^' if kind == 'sup' else '_') + '(' + text + ')'
 
 
-def _word_structure(node, w, m, name):
+def _word_alignment(styles, w):
+    """Resolve direct, character, paragraph and default vertical alignment in order."""
+    ids, defaults = {}, {}
+    base = None
+
+    def value(node, *parts):
+        if node is None:
+            return None
+        child = node.find('/'.join(w + part for part in parts))
+        return child.get(w + 'val') if child is not None else None
+
+    if styles is not None:
+        base = value(styles, 'docDefaults', 'rPrDefault', 'rPr', 'vertAlign')
+        for style in styles.findall(w + 'style'):
+            key = style.get(w + 'styleId')
+            if not key:
+                continue
+            ids[key] = (value(style, 'rPr', 'vertAlign'), value(style, 'basedOn'))
+            if style.get(w + 'default') in ('1', 'true', 'on'):
+                defaults[style.get(w + 'type')] = key
+
+    def inherited(key):
+        seen = set()
+        while key in ids:
+            if key in seen or len(seen) >= 64:
+                raise ValueError('Word 样式继承关系异常，请简化样式后重试。')
+            seen.add(key)
+            align, key = ids[key]
+            if align is not None:
+                return align
+        return None
+
+    def resolve(run):
+        # Explicit baseline cancels an inherited superscript or subscript.
+        direct = value(run, 'rPr', 'vertAlign')
+        if direct is not None:
+            return direct
+        character = value(run, 'rPr', 'rStyle') or defaults.get('character')
+        align = inherited(character)
+        if align is not None:
+            return align
+        paragraph = next(run.iterancestors(w + 'p'), None)
+        style = value(paragraph, 'pPr', 'pStyle') or defaults.get('paragraph')
+        return inherited(style) or base
+
+    return resolve
+
+
+def _word_structure(node, w, m, name, align):
     def field(key):
         parts = node.findall(m + key)
         if len(parts) != 1:
             raise ValueError(_MATH_ERROR)
-        value = _word_inline(parts[0], w).strip()
+        value = _word_inline(parts[0], w, align).strip()
         if not value:
             raise ValueError(_MATH_ERROR)
         return value
@@ -71,7 +122,7 @@ def _word_structure(node, w, m, name):
             raise ValueError(_MATH_ERROR)
         return '(' + field('num') + ')/(' + field('den') + ')'
     if name == 'rad':
-        if any(_word_inline(deg, w).strip() for deg in node.findall(m + 'deg')):
+        if any(_word_inline(deg, w, align).strip() for deg in node.findall(m + 'deg')):
             raise ValueError(_MATH_ERROR)
         return '√(' + field('e') + ')'
     keys = {'sSup': ('sup',), 'sSub': ('sub',), 'sSubSup': ('sub', 'sup')}
@@ -83,7 +134,7 @@ def _word_structure(node, w, m, name):
     return base + ''.join(_word_script(field(k), k) for k in keys[name])
 
 
-def _word_inline(node, w):
+def _word_inline(node, w, align):
     tag = node.tag
     if not isinstance(tag, str):
         return ''
@@ -91,8 +142,12 @@ def _word_inline(node, w):
         return node.text or ''
     if tag in (w + 'br', w + 'cr', w + 'tab'):
         return '　' if tag == w + 'tab' else '\n'
-    if tag in (w + 'rPr', w + 'pPr', w + 'del'):
+    if tag == w + 'noBreakHyphen':
+        return '‑'  # U+2011
+    if tag in (w + 'rPr', w + 'pPr', w + 'del', w + 'moveFrom', w + 'sdtPr', w + 'sdtEndPr'):
         return ''
+    if tag in (w + 'drawing', w + 'pict', w + 'object', w + 'sym', w + 'altChunk'):
+        raise ValueError('Word 正文含图形、嵌入对象或字体符号，请转写为文字后重试。')
     if tag.startswith(_OFFICE_MATH):
         prefix, name = tag.split('}', 1)
         if name == 't':
@@ -100,45 +155,71 @@ def _word_inline(node, w):
         if name.endswith('Pr'):
             return ''
         if name not in ('oMath', 'oMathPara', 'r', 'e', 'sub', 'sup', 'num', 'den', 'deg'):
-            return _word_structure(node, w, prefix + '}', name)
-    text = ''.join(_word_inline(child, w) for child in node)
+            return _word_structure(node, w, prefix + '}', name, align)
+    text = ''.join(_word_inline(child, w, align) for child in node)
     if tag == w + 'r' and text:
-        align = node.find(w + 'rPr/' + w + 'vertAlign')
-        if align is not None:
-            kind = align.get(w + 'val')
-            if kind in ('superscript', 'subscript'):
-                return _word_script(text, 'sup' if kind == 'superscript' else 'sub')
+        kind = align(node)
+        if kind in ('superscript', 'subscript'):
+            return _word_script(text, 'sup' if kind == 'superscript' else 'sub')
     return text
+
+
+def _word_children(node, w):
+    """Unwrap visible content at paragraph, table, row and cell boundaries."""
+    for child in node:
+        if child.tag == w + 'sdt':
+            content = child.find(w + 'sdtContent')
+            if content is not None:
+                yield from _word_children(content, w)
+        elif child.tag in (w + 'customXml', w + 'ins', w + 'moveTo'):
+            yield from _word_children(child, w)
+        elif child.tag not in (w + 'del', w + 'moveFrom'):
+            yield child
+
+
+def _word_blocks(parent, w, align):
+    for node in _word_children(parent, w):
+        if not isinstance(node.tag, str):
+            continue
+        if node.tag == w + 'p' or node.tag.startswith(_OFFICE_MATH):
+            yield _word_inline(node, w, align)
+        elif node.tag == w + 'tbl':
+            for row in _word_children(node, w):
+                if row.tag == w + 'tr':
+                    cells = (' '.join(_word_blocks(cell, w, align))
+                             for cell in _word_children(row, w) if cell.tag == w + 'tc')
+                    yield '　'.join(cells)
+        elif node.tag == w + 'altChunk' or node.find('.//' + w + 't') is not None:
+            raise ValueError('Word 中有无法读取的正文块，请转为普通段落后重试。')
 
 
 def _ingest_word(data):
     from lxml import etree
+
+    def parse(part):
+        parser = etree.XMLParser(no_network=True, resolve_entities=False, load_dtd=False)
+        node = etree.fromstring(part, parser=parser)
+        if node.getroottree().docinfo.doctype:
+            raise ValueError('Word 包含不可用的 XML 声明。')
+        return node
+
     try:
-        parser = etree.XMLParser(no_network=True,resolve_entities=False,load_dtd=False)
-        root = etree.fromstring(_ingest_word_xml(data),parser=parser)
+        document, style_data = _ingest_word_xml(data)
+        root = parse(document)
+        styles = parse(style_data) if style_data is not None else None
     except (zipfile.BadZipFile, etree.XMLSyntaxError, RuntimeError, OSError) as exc:
         raise ValueError('Word 文件已损坏、加密或格式异常，请另存为 .docx。') from exc
-    if root.getroottree().docinfo.doctype:
-        raise ValueError('Word 正文包含不可用的 XML 声明。')
     namespace = etree.QName(root).namespace
     if namespace not in ('http://schemas.openxmlformats.org/wordprocessingml/2006/main',
                          'http://purl.oclc.org/ooxml/wordprocessingml/main'):
         raise ValueError('无法识别 Word 正文格式。')
-    w = '{'+namespace+'}'
-    body = root.find(w+'body')
+    w = '{' + namespace + '}'
+    if styles is not None and styles.tag != w + 'styles':
+        raise ValueError('无法识别 Word 样式格式。')
+    body = root.find(w + 'body')
     if body is None:
         raise ValueError('未找到 Word 正文。')
-    def paragraph(node):
-        return _word_inline(node, w)
-    lines=[]
-    for node in body:
-        if node.tag==w+'p' or (isinstance(node.tag, str) and node.tag.startswith(_OFFICE_MATH)):
-            lines.append(paragraph(node))
-        if node.tag==w+'tbl':
-            for row in node.findall(w+'tr'):
-                cells=(' '.join(map(paragraph,cell.findall(w+'p'))) for cell in row.findall(w+'tc'))
-                lines.append('　'.join(cells))
-    return '\n'.join(lines)
+    return '\n'.join(_word_blocks(body, w, _word_alignment(styles, w)))
 
 
 def _ingest_pdf_module():
