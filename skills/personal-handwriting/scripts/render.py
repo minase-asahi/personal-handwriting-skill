@@ -7,7 +7,7 @@ from PIL import Image, ImageOps
 
 import ingest
 import latin_layout
-import mixed
+import profiles
 import typeset
 
 
@@ -32,7 +32,10 @@ def _evidence(bank, key):
         return True
     if source in ('sdt','supplement'):
         trained = getattr(bank, 'trained', None)
-        return None if trained is None else mixed._narrow(key) in trained
+        if trained is None:
+            return None
+        glyph = profiles.glyph_key(bank.extra, key) if source == 'supplement' else key
+        return glyph in trained
     return False
 
 

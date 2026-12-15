@@ -143,8 +143,8 @@ def _api(path, *, method="GET", data=None, missing=False):
 
 
 def _verify(meta, repo, user, expected_id=None):
-    owner = meta.get("owner") or {}
-    if (meta.get("private") is not True or meta.get("visibility") != "private"
+    owner = meta.get("owner")
+    if (not isinstance(owner, dict) or meta.get("private") is not True or meta.get("visibility") != "private"
             or meta.get("fork") is not False or meta.get("archived") is not False
             or meta.get("full_name") != repo or not meta.get("id")
             or (expected_id is not None and expected_id != meta["id"])
@@ -152,7 +152,7 @@ def _verify(meta, repo, user, expected_id=None):
             or owner.get("login") != user["login"]):
         raise ValueError("仓库身份或可见性异常，仅支持本人私有且非 Fork 的仓库。")
     branch = meta.get("default_branch", "")
-    if not re.fullmatch(NAME, branch) or ".." in branch:
+    if not isinstance(branch, str) or not re.fullmatch(NAME, branch) or ".." in branch:
         raise ValueError("默认分支名称不受支持。")
     return branch
 
@@ -180,15 +180,20 @@ def _oid(value):
     return value
 
 
+def _linked_sha(response, field):
+    link = response.get(field)
+    return _oid(link.get("sha") if isinstance(link, dict) else None)
+
+
 def _state(repo, user, repo_id, branch):
     base = "repos/" + repo
     current = _verify(_api(base), repo, user, repo_id)
     if branch != current:
         raise ValueError("默认分支发生变化，请重新检查。")
     ref = _api(base + "/git/ref/heads/" + branch)
-    head = _oid(ref.get("object", {}).get("sha"))
+    head = _linked_sha(ref, "object")
     commit = _api(base + "/git/commits/" + head)
-    tree = _oid(commit.get("tree", {}).get("sha"))
+    tree = _linked_sha(commit, "tree")
     result = _api(base + "/git/trees/" + tree + "?recursive=1")
     if result.get("truncated") is not False or not isinstance(result.get("tree"), list):
         raise ValueError("远端文件树不完整，无法核验。")
@@ -198,14 +203,17 @@ def _state(repo, user, repo_id, branch):
 def _existing(tree):
     result = {}
     for entry in tree:
-        key = entry["path"]
+        key = entry.get("path") if isinstance(entry, dict) else None
+        if not isinstance(key, str) or not key:
+            raise ValueError("远端文件树缺少有效路径，无法核验。")
         if key.lower() in DIRECTORIES:
-            if key not in DIRECTORIES or entry["type"] != "tree" or entry["mode"] != "040000":
+            if key not in DIRECTORIES or entry.get("type") != "tree" or entry.get("mode") != "040000":
                 raise ValueError("远端 Skill 路径冲突。")
+            _oid(entry.get("sha"))
         elif key.lower().startswith(PREFIX):
-            if not key.startswith(PREFIX) or entry["type"] != "blob" or entry["mode"] != "100644":
+            if not key.startswith(PREFIX) or entry.get("type") != "blob" or entry.get("mode") != "100644":
                 raise ValueError("远端存在异常文件类型。")
-            result[key] = _oid(entry["sha"])
+            result[key] = _oid(entry.get("sha"))
     return result
 
 
@@ -222,8 +230,11 @@ def _commit(repo, branch, head, files):
     response = _api("graphql", method="POST", data={"query": MUTATION, "variables": {"input": request}})
     if response.get("errors"):
         raise ValueError("写入失败，请先核验远端版本，不会强制推送。")
-    commit = response.get("data", {}).get("createCommitOnBranch", {}).get("commit", {})
-    return _oid(commit.get("oid"))
+    try:
+        oid = response["data"]["createCommitOnBranch"]["commit"]["oid"]
+    except (KeyError, TypeError):
+        raise ValueError("GitHub 未确认提交，请先核对远端版本。") from None
+    return _oid(oid)
 
 
 def _git_hash(data):
@@ -255,7 +266,7 @@ def _initial_state(repo, user, repo_id, branch, files):
     request = {"message": "feat: initialize private handwriting skill",
                "content": base64.b64encode(files[key]).decode("ascii")}
     result = _api(f"repos/{repo}/contents/{key}", method="PUT", data=request)
-    first = _oid(result.get("commit", {}).get("sha"))
+    first = _linked_sha(result, "commit")
     head, old = _state(repo, user, repo_id, branch)
     if first != head or old != {key: _git_hash(files[key])}:
         raise ValueError("首个提交核验失败，已停止。")
