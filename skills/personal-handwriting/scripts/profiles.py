@@ -125,6 +125,11 @@ def _unpack(data, limit):
         raise ValueError('模型字形数据损坏。') from exc
 
 
+def glyph_key(pool, key):
+    """Prefer the exact glyph, falling back to its narrow form only when absent."""
+    return key if key in pool else mixed._narrow(key)
+
+
 @dataclass(frozen=True)
 class Bank:
     direct: dict
@@ -176,7 +181,7 @@ class Bank:
             if provenance == 'missing':
                 raise ValueError('缺字 ' + key)
             pool = {'direct': self.direct, 'supplement': self.extra, 'generic': self.generic}[provenance]
-            records = pool[key if key in pool else mixed._narrow(key)]
+            records = pool[glyph_key(pool, key)]
             return tuple(typeset.decode(entry) for entry in records)
         return {key:options(key) for key in dict.fromkeys(sequence) if not key.isspace()}
 

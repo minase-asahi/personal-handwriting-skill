@@ -41,6 +41,54 @@ def samples(captures, *, balanced=True):
     return chosen.inks, chosen.refs
 
 
+def _deployment(profile, repo):
+    target = {}
+    try:
+        plan = release.deploy(profile, repo, create=True)
+        target = {'target': repo}
+        receipt = release.deploy(profile, repo, create=True, apply=True, confirm=plan['confirm'])
+        fields = ('applied', 'created', 'url', 'sha', 'branch')
+        return {'deployment': {k: receipt[k] for k in fields}}
+    except (ValueError, OSError, RuntimeError) as exc:
+        # Never echo rejected arguments or unfiltered transport errors into the report.
+        if not target:
+            return dict(error='字库已保存，私库部署预演未通过。请检查仓库名、字库与文件清单。',
+                        next='修正后仅重试 deploy，不必重新扩字。')
+        detail = ('目标仓库已存在，未修改。' if str(exc).startswith('目标仓库已存在')
+                  else '请检查 GitHub 登录、权限、网络和远端版本。')
+        return dict(target, error='字库已保存，私库部署未核实。' + detail,
+                    next='核对远端状态后仅重试 deploy，不必重新扩字。')
+
+
+def _report_bytes(report):
+    return json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False).encode('utf8')
+
+
+def _save_and_deploy(args, report):
+    """Keep a complete build record even if publishing or the final write is interrupted."""
+    if args.create_private and report['mode'] == 'partial' and not report.get('error'):
+        report = dict(report, error='已保存局部字库，未部署。请先补充可用汉字样本。')
+    path = args.out / 'report.json'
+    initial = _report_bytes(report)
+    with path.open('xb') as stream:
+        stream.write(initial)
+    if not args.create_private or report.get('error'):
+        return report
+
+    result = {**report, **_deployment(args.out / 'profile', args.create_private)}
+    try:
+        with tempfile.TemporaryDirectory(dir=args.out) as temp:
+            staged = Path(temp) / path.name
+            staged.write_bytes(_report_bytes(result))
+            if profiles.ordinary(path).read_bytes() != initial:
+                raise ValueError('本地报告已改变。')
+            staged.replace(path)
+    except (OSError, ValueError):
+        note = '无法更新 report.json，请保存本次命令输出并核对远端，勿重复创建仓库。'
+        return dict(result, warnings=[*result['warnings'], note])
+    return result
+
+
 def _report(args, chosen, built, generation, training, resources_used=None, unmodeled=''):
     profile = args.out / 'profile'
     bank = profiles.read(profile)
@@ -66,18 +114,13 @@ def _report(args, chosen, built, generation, training, resources_used=None, unmo
                   unmodeled=unmodeled, proof=proof, proof_text=text)
     if _managed(args):
         report = _deliver(args, report)
-    with (args.out / 'report.json').open('x', encoding='utf8') as stream:
-        json.dump(report, stream, ensure_ascii=False, indent=2, allow_nan=False)
-    return report
+    return _save_and_deploy(args, report)
 
 
 def _partial(args, chosen):
     built = profiles.build(args.out / 'profile', inks=chosen.inks)
-    report = _report(args, chosen, built, dict(skipped=True, characters=0, references=0),
-                     dict(skipped=True, reason='no_usable_han'))
-    if args.create_private and not report.get('error'):
-        report['error'] = '已保存局部字库，未部署。请先补充可用汉字样本。'
-    return report
+    return _report(args, chosen, built, dict(skipped=True, characters=0, references=0),
+                   dict(skipped=True, reason='no_usable_han'))
 
 
 def _fit(args, chosen, root, traces, device):
@@ -141,14 +184,4 @@ def onboard(args):
         raise ValueError('字库复查失败，未部署。')
     if args.mode == 'model' and set(bank.direct) != set(args.supplement):
         raise ValueError('模型字库包含未指定的原始字形，未部署。')
-    report = _report(args, chosen, built, result, training, model, unmodeled)
-    if args.create_private and not report.get('error'):
-        repo = args.create_private
-        try:
-            plan = release.deploy(profile, repo, create=True)
-            receipt = release.deploy(profile, repo, create=True, apply=True, confirm=plan['confirm'])
-            report['deployment'] = {k:receipt[k] for k in ('applied','created','url','sha','branch')}
-        except (ValueError, OSError, RuntimeError) as exc:
-            report.update(error=f'字库已保存，私库部署未核实。{str(exc)[:240]}',
-                          target=repo, next='核对远端状态后仅重试 deploy，不必重新扩字。')
-    return report
+    return _report(args, chosen, built, result, training, model, unmodeled)
