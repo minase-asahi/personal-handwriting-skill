@@ -7,31 +7,15 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import sample_archive
+from sample_archive import ensure_dir as _directory, ordinary as _ordinary
 
-PHOTOS = {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.tif', '.tiff', '.bmp'}
 REASONS = ('unclear', 'unrelated', 'duplicate', 'unsupported', 'private')
-INVALID = '项目记录损坏或不匹配，请检查 local/handwriting，不要覆盖原件。'
-
-
-def _ordinary(path, directory=False):
-    info = path.lstat()
-    kind = stat.S_ISDIR if directory else stat.S_ISREG
-    if (not kind(info.st_mode) or getattr(info, 'st_file_attributes', 0)
-            & stat.FILE_ATTRIBUTE_REPARSE_POINT or not directory and info.st_nlink != 1):
-        raise ValueError('项目中只允许普通目录和文件，不可使用链接。')
-    return path
-
-
-def _directory(path):
-    path.mkdir(mode=0o700, exist_ok=True)
-    return _ordinary(path, True)
+INVALID = '项目记录损坏或不匹配，请检查项目中的 project.json，不要覆盖原件。'
 
 
 def _hash(path, limit=32 << 20):
-    if _ordinary(path).stat().st_size > limit:
-        raise ValueError('文件过大，请检查输入。')
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+    return sample_archive.digest(path, limit)
 
 
 def _snapshot(folder):
@@ -88,29 +72,84 @@ def _refresh(page, photo, spec):
     return dict(name=photo.name, revision=page['revision'], status='pending')
 
 
-def _inventory(root, *, initialize):
+def _inside_checkout(root):
+    if os.path.lexists(root / '.git'):
+        return True
+    for parent in root.parents:
+        marker = parent / '.git'
+        if not os.path.lexists(marker):
+            continue
+        # Git worktrees use a file. Ignore empty sandbox placeholder directories
+        # on ancestors, but never follow a redirected repository marker.
+        meta = marker.lstat()
+        if (not stat.S_ISDIR(meta.st_mode)
+                or getattr(meta, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or os.path.lexists(marker / 'HEAD')):
+            return True
+    return False
+
+
+def require_private(folder):
+    """Apply the checkout boundary again when writing after initial setup."""
+    if _inside_checkout(_ordinary(folder, True).resolve()):
+        raise ValueError('私人项目及其受管目录不能位于 Git 仓库中。')
+
+
+def require_managed_dirs(root):
+    """Check only destinations, without traversing unrelated user folders."""
+    require_private(root)
+    for name in ('.runtime', '个人字库', '历史版本', '手写输出'):
+        folder = root / name
+        if os.path.lexists(folder) and os.path.lexists(_ordinary(folder, True) / '.git'):
+            raise ValueError(f'「{name}」不能是 Git 仓库。')
+
+
+def _locations(root):
     _ordinary(root, True)
     root = root.resolve()
     code = Path(__file__).resolve().parents[1]
     repo = code.parent.parent if code.parent.name == 'skills' else code
-    if (root / '.git').exists() or root.is_relative_to(repo):
+    if root.is_relative_to(repo):
         raise ValueError('请在公开代码仓库外选择私人项目目录。')
-    photos = {p.name: _ordinary(p) for p in sorted(root.iterdir())
-              if p.suffix.lower() in PHOTOS and not p.is_dir()}
-    if not photos:
-        raise ValueError('项目顶层未发现笔迹照片。')
-    parent = _directory(root / 'local') if initialize else _ordinary(root / 'local', True)
-    local = parent / 'handwriting'
+    private = root / '.runtime'
+    old_parent = root / 'local'
+    old = old_parent / 'handwriting'
+    if os.path.lexists(old_parent):
+        _ordinary(old_parent, True)
+        if os.path.lexists(old):
+            _ordinary(old, True)
+            if os.path.lexists(private):
+                _ordinary(private, True)
+                if os.path.lexists(private / 'project.json'):
+                    raise ValueError('发现两份项目记录，请先确认使用哪个项目。')
+            require_private(root)
+            require_private(old)
+            return root, old, True
+    require_managed_dirs(root)
+    return root, private, False
+
+
+def _inventory(root, *, initialize, move=False):
+    root, local, legacy = _locations(root)
+    children = ('specs', 'captures', 'runs', 'runtime' if legacy else 'model')
+    for child in children:
+        if os.path.lexists(local / child):
+            require_private(local / child)
     file = local / 'project.json'
-    if not local.exists() and initialize:
+    exists = os.path.lexists(local)
+    if exists or not initialize:
+        _ordinary(local, True)
+        previous = _read(file)
+    else:
+        previous = []
+    photos, imports = sample_archive.inventory(root, initialize=initialize, legacy=legacy)
+    if not exists and initialize:
         local.mkdir(mode=0o700)
         _save(file, [])
-    _ordinary(local, True)
-    previous = _read(file)
     names = {page['name'] for page in previous}
     if names - photos.keys():
         raise ValueError('已登记的照片缺失，请恢复原文件或在新项目重新登记。')
-    for child in ('specs', 'captures', 'runs', 'runtime'):
+    for child in children:
         if initialize:
             _directory(local / child)
         else:
@@ -119,7 +158,9 @@ def _inventory(root, *, initialize):
     pages.extend(dict(name=n, revision=0, status='pending') for n in photos if n not in names)
     if initialize and pages != previous:
         _save(file, pages)
-    return local, pages
+    if move:
+        sample_archive.finish_move(imports)
+    return local, pages, photos
 
 
 def _folder(local, number, page):
@@ -144,6 +185,7 @@ def _capture(local, number, page, photo):
     spec = _spec(local, number)
     spec_hash = _hash(spec, 128 << 10)
     parent = _directory(local / 'captures' / f'{number:03}')
+    require_private(parent)
     revision = page['revision'] + 1
     while (parent / f'v{revision:03}').exists():
         revision += 1
@@ -156,8 +198,7 @@ def _capture(local, number, page, photo):
                 kept_variants=info['kept_variants'], dropped_variants=info['dropped_variants'])
 
 
-def _change(args, local, number, page):
-    photo = local.parent.parent / page['name']
+def _change(args, local, number, page, photo):
     if args.capture is not None:
         return _capture(local, number, page, photo)
     if args.skip is not None:
@@ -170,8 +211,9 @@ def _change(args, local, number, page):
     return dict(page, status='approved')
 
 
-def _describe(local, number, page):
-    info = dict(id=number, name=page['name'], status=page['status'], spec=str(_spec(local, number)))
+def _describe(local, number, page, photo):
+    info = dict(id=number, name=page['name'], photo=str(photo),
+                status=page['status'], spec=str(_spec(local, number)))
     if page['status'] == 'skipped':
         return dict(info, reason=page['reason'])
     if page['status'] in ('review', 'approved'):
@@ -184,17 +226,21 @@ def _describe(local, number, page):
 def workspace(args):
     if (args.skip is None) != (args.reason is None):
         raise ValueError('仅跳过照片时需要 --reason。')
-    local, pages = _inventory(args.root, initialize=True)
     number = next((v for v in (args.capture, args.approve, args.skip) if v is not None), None)
+    move = getattr(args, 'move_originals', False)
+    if move and number is not None:
+        raise ValueError('请先单独执行 --move-originals 归档照片，再采集或核对。')
+    local, pages, photos = _inventory(args.root, initialize=True, move=move)
     if number is not None:
         if not 1 <= number <= len(pages):
             raise ValueError('请使用清单中的照片编号。')
-        page = _change(args, local, number, pages[number - 1])
+        current = pages[number - 1]
+        page = _change(args, local, number, current, photos[current['name']])
         pages = [*pages[:number - 1], page, *pages[number:]]
         _save(local / 'project.json', pages)
     states = {p['status'] for p in pages}
     return {'workspace': str(local), 'ready': 'approved' in states and states <= {'approved', 'skipped'},
-            'pages': [_describe(local, i, p) for i, p in enumerate(pages, 1)]}
+            'pages': [_describe(local, i, p, photos[p['name']]) for i, p in enumerate(pages, 1)]}
 
 
 def prepare(args):
@@ -205,7 +251,7 @@ def prepare(args):
         return args
     if args.capture or args.out or args.runtime:
         raise ValueError('项目模式自动分配采集、输出和缓存目录，不能另外指定路径。')
-    local, pages = _inventory(args.project, initialize=False)
+    local, pages, _ = _inventory(args.project, initialize=False)
     pending = [i for i, p in enumerate(pages, 1) if p['status'] not in ('approved', 'skipped')]
     if pending:
         raise ValueError(f'还有照片未核对，请运行 workspace 检查编号 {pending[:20]}。')
@@ -216,8 +262,9 @@ def prepare(args):
     index = 1
     while (runs / f'{index:03}').exists():
         index += 1
+    runtime = local if local.name == '.runtime' else local / 'runtime'
     return Namespace(**(vars(args) | dict(capture=captures, out=runs / f'{index:03}',
-                                         runtime=local / 'runtime', pages=pages)))
+                                         runtime=runtime, pages=pages)))
 
 
 def report_pages(args, selection):

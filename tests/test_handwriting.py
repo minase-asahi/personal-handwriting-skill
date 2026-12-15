@@ -17,6 +17,8 @@ SKILL = ROOT / 'skills/personal-handwriting'
 CLI = SKILL / 'scripts/handwriting.py'
 sys.path.insert(0, str(CLI.parent))
 import capture
+import handwriting
+import project_layout
 import profiles
 import publish
 import release
@@ -30,9 +32,9 @@ class Workspace(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.tmp = Path(temp.name)
 
-    def cli(self, *args, status=0, isolated=False):
+    def cli(self, *args, status=0, isolated=False, configured=None):
         options = ['-S'] if isolated else []
-        env = dict(os.environ, HANDWRITING_PROFILE=str(self.tmp / 'absent'))
+        env = dict(os.environ, HANDWRITING_PROFILE=str(configured or self.tmp / 'absent'))
         env.pop('PYTHONPATH', None)
         result = subprocess.run([sys.executable, '-B', *options, CLI, *args], cwd=self.tmp,
                                 env=env, capture_output=True, encoding='utf-8', timeout=30)
@@ -81,6 +83,52 @@ class CliTests(Workspace):
         self.cli('build', '--extend', 'v1', '--ink', second['ink'], '--out', 'v2')
         self.assertEqual(profiles.read(self.tmp / 'v1').summary()['direct'], 2)
         self.assertEqual(profiles.read(self.tmp / 'v2').summary()['direct'], 2)
+
+
+class ProfilePriorityTests(Workspace):
+    def setUp(self):
+        super().setUp()
+        self.other = self.tmp / 'other'
+        profiles.save(profiles.Bank({'B': profiles.standard()['B']}, {}, {}), self.other)
+        self.runtime = self.tmp / '.runtime'
+        self.runtime.mkdir()
+        self.enterContext(patch('pathlib.Path.cwd', return_value=self.tmp))
+        self.enterContext(patch.dict(os.environ, HANDWRITING_PROFILE=str(self.other)))
+
+    def install_project(self):
+        (self.runtime / 'project.json').write_text('{"version":1,"pages":[]}')
+        run = self.runtime / 'runs' / '001'
+        profiles.save(profiles.Bank({'A': profiles.standard()['A']}, {}, {}), run / 'profile')
+        with patch('desktop.install', return_value={'available':False}):
+            project_layout.finish(self.tmp, run)
+
+    def test_project_render_ignores_configured_writer_and_respects_explicit_choice(self):
+        self.install_project()
+        (self.tmp / 'input.txt').write_text('A')
+        result = self.cli('render', '--input', 'input.txt', configured=self.other)
+        self.assertEqual(result['sources'], {'direct': 1})
+        self.assertEqual(Path(result['files'][0]).parent.parent, self.tmp / '手写输出')
+        explicit = self.cli('render', '--input', 'input.txt', '--profile', self.other, '--out', 'out')
+        self.assertEqual(explicit['sources'], {'generic': 1})
+
+    def test_project_precedes_bundled_and_legacy_profiles_only_in_managed_directory(self):
+        legacy = self.tmp / '.agents/skills/personal-handwriting/profile'
+        legacy.mkdir(parents=True)
+        bundled = self.tmp / 'skill/profile'
+        with patch.object(handwriting, 'ROOT', bundled.parent):
+            self.assertEqual(handwriting.current(None), self.other)
+            bundled.mkdir(parents=True)
+            self.assertEqual(handwriting.current(None), bundled)
+            self.install_project()
+            self.assertEqual(handwriting.current(None), self.tmp / '个人字库')
+            self.assertEqual(handwriting.current(self.other), self.other)
+        with patch.dict(os.environ, HANDWRITING_PROFILE=''):
+            self.assertEqual(handwriting.current(None), self.tmp / '个人字库')
+
+    def test_unfinished_project_cannot_fall_back_to_configured_writer(self):
+        (self.runtime / 'project.json').write_text('{"version":1,"pages":[]}')
+        with self.assertRaisesRegex(ValueError, '尚未建成'):
+            handwriting.current(None)
 
 
 class BoxedInkTests(Workspace):

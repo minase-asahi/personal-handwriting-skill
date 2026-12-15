@@ -4,14 +4,14 @@
 
 ## 入口选择
 
-- 发照片要求完整建库时，Agent 用 `scripts/bootstrap.py capture` 采集并核对，随后用 [onboard](sdt.md) 完成模型准备、推理、个人笔画与混排训练、试写和已授权的私库部署。初次提示词指定了目标和上传范围即可按授权执行。只有用户只要采集、小样或补写时才停在相应步骤。
+- 发照片要求完整建库时，Agent 优先用 `scripts/bootstrap.py workspace --root PROJECT` 逐页归档、采集并核对，随后用 [onboard](sdt.md) 完成模型准备、推理、个人笔画与混排训练、试写和已授权的私库部署。初次提示词指定了目标和上传范围即可按授权执行。只有用户只要采集、小样或补写时才停在相应步骤。
 - 已有字库时，直接从已授权的私库读取完整的 .agents/skills/personal-handwriting 目录。新环境可用 `python -B scripts/bootstrap.py render --input INPUT --out NEW`，只会准备基础依赖。已配置解释器时可直接调用 handwriting.py。下方分步命令用于补字、迁移、复查或从中断处继续。
 
 ## 环境
 
 - Python 3.11 或 3.12。用 Pillow 生成补写表或排版，采集照片还需要 NumPy，Word 正文需要 lxml，文本型 PDF 需要 pypdf。检查本机是否有中文字体（如 Noto Sans CJK）。按需使用独立虚拟环境和可信二进制包。清单在 Skill 根目录的 requirements.txt。
 - `doctor` 检查依赖和字库，`--runtime ROOT --samples DIR` 同时核对模型文件摘要和参考图数量。缺少 Pillow 时会返回依赖清单路径和退出码 2。检查结果不代表实际推理、GPU 或账号可用。
-- 查找顺序为显式 `--profile DIR`、随当前 Skill 部署的 profile、环境变量 HANDWRITING_PROFILE、当前项目的 .agents/skills/personal-handwriting/profile、用户主动选择的版本、用户目录的 .personal-handwriting/current、当前目录的 handwriting-profiles/current。切换书写者必须明确指定另一份资料。
+- 查找顺序为显式 `--profile DIR`、当前已登记项目的 `个人字库/`、随当前 Skill 部署的 profile、环境变量 HANDWRITING_PROFILE、当前项目的 .agents/skills/personal-handwriting/profile、用户主动选择的版本、用户目录的 .personal-handwriting/current、当前目录的 handwriting-profiles/current。切换书写者必须明确指定另一份资料。
 - 用户决定本机默认版本后，执行 `use --profile local/v1`，用 `doctor` 核对实际路径。只在本机用户目录 .personal-handwriting/active.json 记录路径和清单摘要。文件移动或清单改变后重新选择。`use --clear` 清除选择并保留字库。临时云环境不会自动跨设备保留该设置。
 - GitHub 发布需要已登录本人 github.com 账号的 GitHub CLI，具有创建私有库和写内容的权限。不要让用户把令牌粘贴进聊天或脚本。
 
@@ -27,19 +27,28 @@ python -B "$SCRIPT" capture --photo filled.jpg --spec local/sheet/missing_grid_p
 
 - `check` 和 `render` 遇到缺字返回 2，读取 JSON 中的完整清单。只用已知字可免补写。直接 `render` 时自动使用出图目录旁的 `名称-missing`，重名自动编号。手动指定的 `--grid` 请用新目录。生成失败时给出清单和 `grid_error`，不生成残页。
 - 发送 PNG 和 PDF。每页最多 168 格，一批最多 504 格。保存同页 JSON，回收后按编号逐页执行采集。没有原 JSON 时，可按表上顺序重建 `{"sheet":"棨襜騑"}`。脚本检查四角定位块和页底标记，校正轻微偏斜，仅读空框区域。错页、空格或识别失败时对照照片改用逐字框。未填表而在白纸上书写时用下方逐行标注。
-- 保留原文和旧字库。核对后按下方命令建库，亲笔版加 `--extend OLD`。模型版按下文区分补字和风格训练。重复检查，直到 `unrenderable` 为空。如果 `remaining` 大于零，下一批使用新的表格目录。用户只想用原始字形时还需检查 `--direct-only` 的结果。
+- 保留原文和旧字库。有无法排出的字时，先让用户选拍照补字并入库或明确跳过。选择跳过时，只在另存的排版副本中删除指定字符，核对差异与次数并重新检查，字库不变。核对后按下方命令建库，亲笔版加 `--extend OLD`。模型版按下文区分补字和风格训练。重复检查，直到 `unrenderable` 为空。如果 `remaining` 大于零，下一批使用新的表格目录。用户只想用原始字形时还需检查 `--direct-only` 的结果。
 
 ## 本地首次建库的项目清单
 
-在公开代码仓库外选择只含已授权样本的项目目录。原图保留在顶层，用 `python -B scripts/bootstrap.py workspace --root PROJECT` 初始化或查看进度。登记 JPEG、PNG、WebP，也列出 HEIC、HEIF、TIFF、BMP 供核对和标记不支持的格式。子目录不会被扫描。新增照片追加编号，已登记的照片被移走时需先恢复。按顺序操作同一项目，避免多个进程同时修改清单。
+新建一个专用项目文件夹，保留代码仓库在项目之外。将授权的样本附件复制到 `PROJECT/原始样本/`，支持 JPEG、PNG 和 WebP。用 `python -B scripts/bootstrap.py workspace --root PROJECT` 初始化或查看进度。只检查项目顶层及 `原始样本/` 顶层，其他子目录不会被扫描。HEIC、HEIF、TIFF、BMP 只登记，需转换或标记跳过。
+
+默认将项目顶层的照片复制到 `原始样本/`，同名同内容不重复保存，同名异图先改名。用户明确希望移动时，单独执行 `python -B scripts/bootstrap.py workspace --root PROJECT --move-originals`，只在归档校验和清单保存后移除顶层副本。不要对混有其他照片的目录运行。已归档的照片按 `photo` 字段读取，保留其名称，补拍照片用新文件名追加。
 
 ```text
 PROJECT/
-  local/handwriting/
+  原始样本/                  手写照片
+  个人字库/                  当前可用版本
+  历史版本/001/              再次建库后保留之前的版本
+  手写输出/文档名/page-001.png
+  使用说明.md
+  手写.exe                   仅 Windows 编译成功时生成
+  .runtime/
     project.json
     specs/001.json
     captures/001/v001/{ink.json,review.png,samples/}
-    runtime/model/
+    model/
+    scripts/  assets/         本地工具与通用字形
     runs/001/{profile/,proof/,report.json}
 ```
 
@@ -47,6 +56,9 @@ PROJECT/
 2. 查看返回的 `review` 与原图。合格才给 workspace 加 `--approve 1`。需要修改就改标注并重新采集，新版本保留旧核对图。照片或标注内容变化后需要重新采集。没有合格样本的照片用 `--skip 1 --reason unclear`，其他原因码有 unrelated、duplicate、unsupported、private。跳过只记录原因与文件状态，不提取字形。
 3. 对所有页重复以上步骤。ready 表示所有页都有决定且至少一页通过。执行 `python -B scripts/bootstrap.py onboard --project PROJECT`，程序再次检查照片、标注和核对产物，自动选择缓存和下一个输出目录。合格汉字最多选择 300 个，少于上限就按实际数量训练。没有可用汉字时只保留本地小字库并试写。数字、大小写字母、符号和整词单独采集，不占汉字名额。成功后按 report.json 核对每页的实际参考字数。`--mode ink` 跳过个人训练，保留核对过的亲笔字形优先。
 4. 项目清单、标注、缓存和各次报告只保留在本地。部署只传入成功运行的 profile。旧的手动 capture 和 onboard 命令用于独立采集或续做旧任务，不会自动检查整个照片目录。
+
+5. 新项目的 `profile` 指本次不可变的建库结果，`current_profile` 指项目根目录的 `个人字库/`。只在试写、校验通过后切换。`promoted` 为假时应说明原因，本次局部字库不会替换已有完整库。旧项目继续使用原 `local/handwriting/` 工作目录，无需移动旧记录。
+6. 在项目根目录执行 `python -B .runtime/scripts/bootstrap.py render --input 文章.txt`，可在 `手写输出/` 下按文档名生成独立目录。手动指定 `--out` 时以该路径为准。Windows 入口由本机 .NET Framework 4 编译器生成，使用建库时的 Python 和同目录的 `.runtime/`、`个人字库/`。可通过 `手写.exe --self-test` 非交互检查启动和字库读取。不要单独拷贝 EXE 或运行来自陌生项目的程序。 如桌面端提示通用字形，说明部分字符使用了通用笔画，可让 Agent 核对并补样。若存在无法排出的字，保留原件并让 Agent 按上方流程询问。
 
 模型版改进风格时，重新选择全部核对过的采集目录进行 onboard。如果仅缺 GB 2312 和混排基础库之外的字符，明确授权保留这些亲笔字形后，可用 `build --extend OLD --ink CAP/ink.json --supplement 棨襜騑 --out NEW`。只接受明确指定且已核对、旧库无法显示的字符。首次或重新建库可给模型版 onboard 加同样的 `--supplement`，必须提供相关采集目录。要保持纯模型输出时说明限制，不自动混入原字。
 

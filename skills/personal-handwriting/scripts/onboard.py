@@ -17,6 +17,24 @@ from workspace import report_pages
 PROOF = '窗外的风停了，山间还有薄雾。\n合上书，明天再写一页。'
 
 
+def _managed(args):
+    project = getattr(args, 'project', None)
+    return project is not None and args.runtime == project.resolve() / '.runtime'
+
+
+def _deliver(args, report):
+    import project_layout
+    try:
+        result = project_layout.finish(args.project, args.out)
+    except (OSError, ValueError) as exc:
+        return dict(report, error=f'本次字库和试写已保存，项目交付未完成。{str(exc)[:240]}',
+                    next='保留本次 profile，核对项目文件后再继续，未部署。')
+    notes = [] if result['promoted'] else [result['reason']]
+    if not result['desktop']['available']:
+        notes.append(result['desktop']['reason'])
+    return {**report, **result, 'warnings': [*report['warnings'], *notes]}
+
+
 def samples(captures, *, balanced=True):
     """Preserve the public preflight interface. Both modes balance across pages."""
     chosen = select(captures)
@@ -46,6 +64,8 @@ def _report(args, chosen, built, generation, training, resources_used=None, unmo
                   pages=pages, reference_pages=sum(p['references'] > 0 for p in pages),
                   variants=variants, warnings=warnings, resources=resources_used, generation=generation,
                   unmodeled=unmodeled, proof=proof, proof_text=text)
+    if _managed(args):
+        report = _deliver(args, report)
     with (args.out / 'report.json').open('x', encoding='utf8') as stream:
         json.dump(report, stream, ensure_ascii=False, indent=2, allow_nan=False)
     return report
@@ -55,7 +75,7 @@ def _partial(args, chosen):
     built = profiles.build(args.out / 'profile', inks=chosen.inks)
     report = _report(args, chosen, built, dict(skipped=True, characters=0, references=0),
                      dict(skipped=True, reason='no_usable_han'))
-    if args.create_private:
+    if args.create_private and not report.get('error'):
         report['error'] = '已保存局部字库，未部署。请先补充可用汉字样本。'
     return report
 
@@ -99,6 +119,9 @@ def onboard(args):
         raise FileExistsError
     if not 1 <= args.batch <= 32:
         raise ValueError('batch 应在 1 至 32 之间。')
+    if _managed(args):
+        import project_layout
+        project_layout.preflight(args.project.resolve())
     chosen = select(args.capture)
     if args.supplement and (args.mode != 'model' or not chosen.refs):
         raise ValueError('--supplement 只适用于有汉字参考的模型版。')
@@ -119,7 +142,7 @@ def onboard(args):
     if args.mode == 'model' and set(bank.direct) != set(args.supplement):
         raise ValueError('模型字库包含未指定的原始字形，未部署。')
     report = _report(args, chosen, built, result, training, model, unmodeled)
-    if args.create_private:
+    if args.create_private and not report.get('error'):
         repo = args.create_private
         try:
             plan = release.deploy(profile, repo, create=True)
