@@ -1,5 +1,6 @@
 """Managed first-run projects use only synthetic photos and an isolated directory."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -14,6 +15,7 @@ import bootstrap
 import handwriting
 import onboard
 import release
+import workspace
 
 
 class ProjectTests(unittest.TestCase):
@@ -22,7 +24,8 @@ class ProjectTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / 'project'
         self.root.mkdir()
-        self.local = self.root / 'local' / 'handwriting'
+        self.local = self.root / '.runtime'
+        self.samples = self.root / '原始样本'
         self.photo('a.PNG')
         self.photo('b.jpg')
         self.request = ['onboard', '--project', str(self.root)]
@@ -46,8 +49,16 @@ class ProjectTests(unittest.TestCase):
     def test_inventory_is_top_level_stable_and_not_part_of_release(self):
         (self.root / 'nested').mkdir()
         self.photo('nested/ignore.png')
+        (self.root / '手写输出').mkdir()
+        self.photo('手写输出/page-001.png')
         pages = self.command()['pages']
         self.assertEqual([p['name'] for p in pages], ['a.PNG', 'b.jpg'])
+        for p in pages:
+            archived = self.samples / p['name']
+            self.assertEqual(Path(p['photo']), archived)
+            self.assertEqual(archived.read_bytes(), (self.root / p['name']).read_bytes())
+        self.assertTrue((self.local / 'model').is_dir())
+        self.assertFalse((self.root / 'local').exists())
         self.assertEqual(self.command()['pages'], pages)
         self.photo('0.webp')
         updated = self.command()['pages']
@@ -57,6 +68,104 @@ class ProjectTests(unittest.TestCase):
         public = dict(release.public_files())
         self.assertIn('scripts/workspace.py', public)
         self.assertFalse(any('project.json' in n or 'specs/' in n for n in public))
+
+    def test_archive_is_authoritative_even_if_root_files_are_taken_away(self):
+        info = self.command()
+        for page in info['pages']:
+            (self.root / page['name']).unlink()
+        (self.samples / 'nested').mkdir()
+        self.photo('原始样本/nested/ignore.png')
+        self.assertEqual(self.command(), info)
+        self.capture()
+        self.command('--approve', '1')
+        self.command('--skip', '2', '--reason', 'unclear')
+        args = workspace.prepare(handwriting.parser().parse_args(self.request))
+        self.assertEqual(args.project, self.root)
+        self.assertEqual(args.runtime, self.local)
+        self.assertEqual(args.out, self.local / 'runs' / '001')
+        self.assertTrue(self.command()['ready'])
+        self.photo('原始样本/补写.png')
+        self.assertFalse(self.command()['ready'])
+
+    def test_direct_sample_input_and_explicit_move(self):
+        self.samples.mkdir()
+        self.photo('原始样本/笔迹.png')
+        self.command()
+        self.capture()
+        self.command('--approve', '1')
+        self.photo('追加.png')
+        info = self.command('--move-originals')
+        self.assertEqual(info['pages'][0]['status'], 'approved')
+        self.assertEqual(len(info['pages']), 4)
+        for page in info['pages']:
+            self.assertFalse((self.root / page['name']).exists())
+            self.assertTrue(Path(page['photo']).is_file())
+        self.assertEqual(self.command('--move-originals'), info)
+
+    def test_legacy_projects_keep_their_original_runtime(self):
+        self.local = self.root / 'local' / 'handwriting'
+        self.local.mkdir(parents=True)
+        (self.local / 'project.json').write_text('{"version":1,"pages":[]}')
+        self.capture()
+        self.command('--approve', '1')
+        self.command('--skip', '2', '--reason', 'unsupported')
+        prepared = workspace.prepare(handwriting.parser().parse_args(self.request))
+        self.assertEqual(prepared.out, self.local / 'runs' / '001')
+        self.assertEqual(prepared.runtime, self.local / 'runtime')
+        self.assertFalse((self.root / '.runtime').exists())
+        # Pre-upgrade projects may have no archive, only their original top-level files.
+        self.samples.rename(self.root / 'aside')
+        top = (self.root / 'b.jpg').stat()
+        file = self.local / 'project.json'
+        data = json.loads(file.read_bytes())
+        data['pages'][1]['stamp'] = [top.st_size, top.st_mtime_ns]
+        file.write_text(json.dumps(data))
+        self.assertEqual(workspace.prepare(handwriting.parser().parse_args(self.request)).out,
+                         prepared.out)
+        self.assertFalse(self.samples.exists())
+        self.assertTrue(self.command()['ready'])
+        (self.root / '.runtime').mkdir()
+        (self.root / '.runtime' / 'project.json').write_text('{"version":1,"pages":[]}')
+        self.assertIn('error', self.command())
+
+    def test_archive_is_not_a_new_repository_and_empty_input_has_no_side_effects(self):
+        (self.root / 'a.PNG').unlink()
+        (self.root / 'b.jpg').unlink()
+        self.assertIn('error', self.command())
+        self.assertFalse(self.local.exists())
+        self.assertFalse(self.samples.exists())
+        (self.samples / '.git').mkdir(parents=True)
+        self.photo('x.jpg')
+        self.assertIn('error', self.command('--move-originals'))
+        self.assertTrue((self.root / 'x.jpg').is_file())
+        self.assertFalse((self.samples / 'x.jpg').exists())
+
+    def test_move_only_after_all_copies_and_project_index_are_verified(self):
+        self.assertIn('error', self.command('--move-originals', '--capture', '1'))
+        self.assertFalse(self.samples.exists())
+        with patch('sample_archive.shutil.copyfileobj', side_effect=OSError('copy failed')):
+            self.assertIn('error', self.command('--move-originals'))
+        self.assertFalse((self.samples / 'a.PNG').exists())
+        self.assertTrue((self.root / 'a.PNG').exists())
+        self.command()
+        self.photo('c.png')
+        with patch.object(workspace, '_save', side_effect=OSError('project is locked')):
+            self.assertIn('error', self.command('--move-originals'))
+        for name in ('a.PNG', 'b.jpg', 'c.png'):
+            self.assertEqual((self.samples / name).read_bytes(), (self.root / name).read_bytes())
+        self.assertEqual(len(self.command('--move-originals')['pages']), 3)
+
+    def test_hardlinked_photos_and_foreign_archive_rejected(self):
+        self.samples.mkdir()
+        self.photo('原始样本/笔迹.png')
+        cross = self.root.parent / 'external.png'
+        try:
+            os.link(self.samples / '笔迹.png', cross)
+        except OSError:
+            self.skipTest('Filesystem does not support hard links')
+        self.assertIn('error', self.command())
+        self.assertTrue(cross.is_file())
+        self.assertTrue((self.root / 'a.PNG').exists())
 
     def test_all_pages_accounted_for_before_environment_or_model(self):
         self.assertIn('error', self.command('--approve', '1'))
@@ -108,9 +217,24 @@ class ProjectTests(unittest.TestCase):
     def test_photo_change_requires_new_review(self):
         self.capture()
         self.command('--approve', '1')
-        (self.root / 'a.PNG').write_bytes(b'changed')
+        (self.root / 'a.PNG').unlink()
+        (self.samples / 'a.PNG').write_bytes(b'changed')
         self.assertEqual(self.command()['pages'][0]['status'], 'pending')
         self.assertIn('error', self.command('--approve', '1'))
+
+    def test_conflicting_root_photo_prevents_move_and_old_approval_reuse(self):
+        self.capture()
+        self.command('--approve', '1')
+        self.command('--skip', '2', '--reason', 'unclear')
+        original = (self.root / 'a.PNG').read_bytes()
+        (self.root / 'a.PNG').write_bytes(b'changed')
+        self.assertIn('error', self.command('--move-originals'))
+        self.assertIn('error', self.command('--approve', '1'))
+        with self.assertRaises(ValueError):
+            workspace.prepare(handwriting.parser().parse_args(self.request))
+        self.assertEqual((self.samples / 'a.PNG').read_bytes(), original)
+        self.assertEqual((self.root / 'a.PNG').read_bytes(), b'changed')
+        self.assertTrue((self.root / 'b.jpg').is_file())
 
     def test_reject_foreign_directory_and_invalid_state(self):
         self.local.mkdir(parents=True)
@@ -143,15 +267,61 @@ class ProjectTests(unittest.TestCase):
         self.assertFalse(self.command()['ready'])
         self.assertIn('error', handwriting.execute(handwriting.parser().parse_args(self.request)))
 
+    def test_managed_subfolders_cannot_be_git_worktrees(self):
+        for name in ('历史版本', '手写输出', '.runtime', '.runtime/runs'):
+            with self.subTest(name=name):
+                marker = self.root / name / '.git'
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text('gitdir: elsewhere')
+                try:
+                    self.assertIn('Git', self.command('--move-originals').get('error', ''))
+                    self.assertTrue((self.root / 'a.PNG').is_file())
+                    self.assertFalse(self.samples.exists())
+                finally:
+                    marker.unlink()
+
+    def test_capture_refuses_nested_page_checkout(self):
+        self.capture()
+        parent = self.local / 'captures' / '001'
+        (parent / '.git').mkdir()
+        self.assertIn('Git', self.command('--capture', '1').get('error', ''))
+        self.assertFalse((parent / 'v002').exists())
+
+    def test_legacy_project_still_checks_project_root(self):
+        old = self.root / 'local' / 'handwriting'
+        old.mkdir(parents=True)
+        (old / 'project.json').write_text('{"version":1,"pages":[]}')
+        (self.root / '.git').mkdir()
+        self.assertIn('Git', self.command().get('error', ''))
+        self.assertFalse(self.samples.exists())
+
     def test_project_does_not_write_inside_repository(self):
         (self.root / '.git').mkdir()
         self.assertIn('error', self.command())
         self.assertFalse(self.local.exists())
 
+    def test_reject_ancestor_git_checkout_but_allow_nested_source_checkout(self):
+        # A linked worktree uses a file, a normal checkout uses a directory.
+        marker = self.root.parent / '.git'
+        marker.write_text('gitdir: elsewhere')
+        self.assertIn('error', self.command('--move-originals'))
+        marker.unlink()
+        marker.mkdir()
+        (marker / 'HEAD').write_text('ref: refs/heads/main')
+        self.assertIn('error', self.command())
+        self.assertFalse(self.local.exists())
+        self.assertFalse(self.samples.exists())
+        self.assertTrue((self.root / 'a.PNG').is_file())
+        # Codex can leave an empty .git placeholder on a workspace ancestor.
+        (marker / 'HEAD').unlink()
+        (self.root / 'public' / '.git').mkdir(parents=True)
+        self.assertEqual(len(self.command()['pages']), 2)
+
     def test_no_photos_and_missing_registered_photo(self):
         (self.root / 'b.jpg').unlink()
         self.command()
         (self.root / 'a.PNG').rename(self.root / 'new.png')
+        (self.samples / 'a.PNG').unlink()
         self.assertIn('error', self.command())
         (self.root / 'new.png').unlink()
         self.assertIn('error', self.command())

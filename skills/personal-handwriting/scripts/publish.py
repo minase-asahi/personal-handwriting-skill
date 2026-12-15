@@ -17,6 +17,7 @@ NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}"
 ALLOWED = re.compile(
     r"SKILL\.md|LICENSE|agents/openai\.yaml|requirements\.txt|assets/base\.json\.gz"
     r"|scripts/[a-zA-Z_][a-zA-Z0-9_]*\.py"
+    r"|scripts/desktop\.cs"
     r"|scripts/sdt_core/(?:(?:__init__|model|encoder|gmm|transformer)\.py|LICENSE)"
     r"|references/[a-zA-Z0-9_-]+\.(?:md|txt)"
     r"|profile/(?:manifest\.json|ink\.json|(?:mixed|sdt|pressure|words)\.json\.gz)"
