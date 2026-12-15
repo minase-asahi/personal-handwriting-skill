@@ -48,7 +48,7 @@ def driver():
         raw = subprocess.check_output([exe], stderr=subprocess.DEVNULL, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
-    match = re.search(rb'CUDA Version:\s*(\d+)\.(\d+)', raw)
+    match = re.search(rb'\bCUDA(?: UMD)? Version:\s*(\d+)\.(\d+)', raw)
     return tuple(map(int, match.groups())) if match else None
 
 
