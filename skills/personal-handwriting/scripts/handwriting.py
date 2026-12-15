@@ -45,12 +45,17 @@ def select(path):
 def current(explicit):
     if explicit:
         return explicit.expanduser()
+    # Only --profile can override the writer of a managed local project.
+    root = Path.cwd()
+    if os.path.lexists(root / '.runtime' / 'project.json'):
+        import project_layout
+        return project_layout.current(root)
     if (ROOT/'profile').exists():
         return ROOT/'profile'
     configured = os.environ.get('HANDWRITING_PROFILE')
     if configured:
         return Path(configured).expanduser()
-    project = Path.cwd()/'.agents'/'skills'/'personal-handwriting'/'profile'
+    project = root/'.agents'/'skills'/'personal-handwriting'/'profile'
     if project.is_dir():
         return project
     config = selection_file()
@@ -70,7 +75,7 @@ def current(explicit):
         except (KeyError, TypeError, ValueError, OSError):
             raise ValueError('默认字库已移动或改变。请用 use --profile DIR 重新选择，或用 use --clear 取消。') from None
     default = Path.home()/'.personal-handwriting'/'current'
-    local = Path.cwd()/'handwriting-profiles'/'current'
+    local = root/'handwriting-profiles'/'current'
     return local if not default.exists() and local.is_dir() else default
 
 
@@ -106,10 +111,10 @@ def parser():
     cli = argparse.ArgumentParser(description=__doc__)
     cmds = cli.add_subparsers(dest='action', required=True)
 
-    def command(name, *fields):
+    def command(name, *fields, optional=()):
         task = cmds.add_parser(name)
         for f in fields:
-            task.add_argument('--'+f, type=Path, required=f not in ('profile','grid'))
+            task.add_argument('--'+f, type=Path, required=f not in ('profile','grid',*optional))
         return task
 
     diag = command('doctor','profile')
@@ -119,6 +124,8 @@ def parser():
     command('fetch').add_argument('--runtime', type=Path)
     from workspace import REASONS
     project = command('workspace', 'root')
+    project.add_argument('--move-originals', action='store_true',
+                         help='经明确授权，将专用项目顶层的样本移入原始样本。默认复制并保留原件。')
     action = project.add_mutually_exclusive_group()
     for name in ('capture', 'approve', 'skip'):
         action.add_argument('--' + name, type=int, metavar='PAGE')
@@ -160,7 +167,7 @@ def parser():
     coverage = check.add_mutually_exclusive_group()
     coverage.add_argument('--personal',action='store_true',help='查无直接字形且无单字训练记录的字符')
     coverage.add_argument('--direct-only',action='store_true',help='只认保留的原始字形')
-    img = command('render','input','profile','out','grid')
+    img = command('render','input','profile','out','grid',optional=('out',))
     img.add_argument('--format', choices=('auto','note','a4'), default='auto')
     img.add_argument('--paper', choices=('plain','ruled'), default='plain')
     img.add_argument('--ink', choices=('black','blue'), default='black')
@@ -224,8 +231,14 @@ def run(args):
     if args.action == 'check':
         return {**render.check(bank,text,args.grid,personal=args.personal,
                                direct_only=args.direct_only), 'blank':blank}
-    out = args.out.resolve()
-    grid = args.grid or args.out.absolute().with_name(args.out.absolute().name + '-missing')
+    target = args.out
+    if target is None:
+        if path is None or path.absolute() != Path.cwd() / '个人字库':
+            raise ValueError('请指定 --out，或在已建库的本地项目中运行。')
+        import desktop
+        target = desktop.output_path(Path.cwd(), args.input)
+    out = target.resolve()
+    grid = args.grid or target.absolute().with_name(target.absolute().name + '-missing')
     if grid.resolve() == out or out in grid.resolve().parents:
         raise ValueError('请将补写表保存在出图目录之外。')
     info = render.check(bank, text, grid, automatic=args.grid is None)
@@ -234,7 +247,7 @@ def run(args):
     if blank:
         personal = render.check(bank, text, grid, personal=True, automatic=args.grid is None)
         return {**personal, 'blank':True, 'error':'尚未建库。这些字有通用写法，请先采集本人的笔迹。'}
-    return render.write(bank,text,args.out,style=args.format,paper=args.paper,ink=args.ink,
+    return render.write(bank,text,target,style=args.format,paper=args.paper,ink=args.ink,
                         seed=args.seed,transparent=args.transparent)
 
 

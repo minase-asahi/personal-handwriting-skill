@@ -12,7 +12,12 @@ import typeset
 
 
 def read_text(path):
-    text = ingest.read_document(path).replace('\t','    ').replace('\u00a0',' ').replace('\u202f',' ')
+    return normalize_text(ingest.read_document(path))
+
+
+def normalize_text(text):
+    text = text.replace('\r\n','\n').replace('\r','\n')
+    text = text.replace('\t','    ').replace('\u00a0',' ').replace('\u202f',' ')
     if len(text) > 12000 or any(
         c != '\n' and (unicodedata.category(c).startswith('C') or
                       (c.isspace() and c not in ' 　')) for c in text

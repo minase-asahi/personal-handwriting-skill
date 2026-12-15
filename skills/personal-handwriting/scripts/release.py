@@ -6,12 +6,13 @@ import profiles
 import publish
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ('selection', 'adapt', 'fit_han', 'stroke', 'fit_mixed', 'fit_latin', 'pressure', 'latin_layout',
+SCRIPTS = ('desktop', 'project_layout', 'sample_archive',
+           'selection', 'adapt', 'fit_han', 'stroke', 'fit_mixed', 'fit_latin', 'pressure', 'latin_layout',
            'bootstrap', 'onboard', 'resources', 'sdt_fast', 'capture', 'generate_sdt', 'handwriting', 'ingest', 'mixed', 'photo_ops', 'profiles',
            'publish', 'release', 'render', 'runtime', 'sdt', 'sheets', 'typeset', 'workspace')
 CORE = ('__init__.py', 'encoder.py', 'gmm.py', 'model.py', 'transformer.py', 'LICENSE')
 PUBLIC = (
-    'SKILL.md', 'LICENSE', 'agents/openai.yaml', 'requirements.txt', 'assets/base.json.gz',
+    'SKILL.md', 'LICENSE', 'agents/openai.yaml', 'requirements.txt', 'assets/base.json.gz', 'scripts/desktop.cs',
     'references/Elizhng-MIT.txt', 'references/sdt.md', 'references/workflow.md',
     *('scripts/' + name + '.py' for name in SCRIPTS),
     *('scripts/sdt_core/' + name for name in CORE),

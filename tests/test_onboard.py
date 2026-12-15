@@ -316,13 +316,18 @@ class BuildTests(unittest.TestCase):
             command('--capture', number)
             command('--approve', number)
         self.assertTrue(command('--skip', '3', '--reason', 'unrelated')['ready'])
-        local = self.root / 'local' / 'handwriting'
+        local = self.root / '.runtime'
         args = handwriting.parser().parse_args(['onboard', '--project', str(self.root)])
         args.mode = 'ink'
         for run in ('001', '002'):
             info = handwriting.execute(args)
             self.assertEqual(info['summary']['direct'], 16)
             self.assertEqual(Path(info['profile']), local / 'runs' / run / 'profile')
+            self.assertEqual(Path(info['current_profile']), self.root / '个人字库')
+            self.assertEqual(profiles.read(self.root / '个人字库').summary(), info['summary'])
+            self.assertTrue((self.root / '使用说明.md').is_file())
+            self.assertTrue((self.root / '手写输出').is_dir())
+            self.assertEqual(len(list((self.root / '历史版本').iterdir())), int(run) - 1)
             report = json.loads((local / 'runs' / run / 'report.json').read_bytes())
             self.assertEqual([p['references'] for p in report['pages']], [8, 8, 0])
             self.assertEqual(report['pages'][2]['reason'], 'unrelated')
@@ -333,7 +338,7 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(report['sample_counts']['selected_han'],16)
             self.assertNotIn('third.jpg', json.dumps(report))
             self.assertTrue(Path(info['proof']['files'][0]).is_file())
-        self.assertEqual(self.fetch.call_args.args, (local / 'runtime',))
+        self.assertEqual(self.fetch.call_args.args, (local,))
         self.assertTrue((local / 'runs' / '001' / 'profile' / 'manifest.json').exists())
         self.api.assert_not_called()
 
